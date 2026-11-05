@@ -18,29 +18,30 @@ import (
 
 // Bot encapsulates the Discord session, command router, resource cache, and lifecycle management.
 type Bot struct {
-	session         *discordgo.Session
-	cfg             *config.Config
-	logger          *slog.Logger
-	routes          map[string]InteractionHandlerFunc
-	registeredCmds  []*discordgo.ApplicationCommand
-	rrHandler       *handlers.ReactionRoleHandler
-	memberHandler   *handlers.MemberJoinHandler
-	safewordHandler *handlers.SafewordHandler
-	ticketHandler   *handlers.TicketHandler
-	healthHandler   *handlers.HealthHandler
-	versionHandler  *handlers.VersionHandler
-	filterHandler   *handlers.FilterHandler
-	flashHandler    *handlers.FlashHandler
+	session           *discordgo.Session
+	cfg               *config.Config
+	logger            *slog.Logger
+	routes            map[string]InteractionHandlerFunc
+	registeredCmds    []*discordgo.ApplicationCommand
+	rrHandler         *handlers.ReactionRoleHandler
+	memberHandler     *handlers.MemberJoinHandler
+	safewordHandler   *handlers.SafewordHandler
+	ticketHandler     *handlers.TicketHandler
+	healthHandler     *handlers.HealthHandler
+	versionHandler    *handlers.VersionHandler
+	filterHandler     *handlers.FilterHandler
+	flashHandler      *handlers.FlashHandler
 	legalHandler      *handlers.LegalHandler
 	idVerifyHandler   *handlers.IDVerifyHandler
 	templateHandler   *handlers.TemplateHandler
 	spoilerTTLHandler *handlers.SpoilerTTLHandler
 	honeypotHandler   *handlers.HoneypotHandler
 	quoteHandler      *handlers.QuoteHandler
+	tempVoiceHandler  *handlers.TempVoiceHandler
 	cmdQueue          *queue.CommandQueue
-	lockMgr         *syncutil.UserLockManager
-	rateLimiter     *ratelimit.UserRateLimiter
-	cache           *cache.ResourceCache
+	lockMgr           *syncutil.UserLockManager
+	rateLimiter       *ratelimit.UserRateLimiter
+	cache             *cache.ResourceCache
 }
 
 // NewBot creates and configures a new Discord Bot instance with security intents,
@@ -76,6 +77,7 @@ func NewBot(
 		discordgo.IntentsGuildMembers |
 		discordgo.IntentsGuildMessageReactions |
 		discordgo.IntentsGuildMessages |
+		discordgo.IntentsGuildVoiceStates |
 		discordgo.IntentsMessageContent
 
 	// In-memory token bucket rate limiter: burst of 5 commands, refilling 1 per second
@@ -297,6 +299,19 @@ func (b *Bot) SetQuoteHandler(h *handlers.QuoteHandler) {
 			handlers.QuoteMessageCommandDefinition(),
 			b.wrapHandler(h.HandleQuoteMessageContextMenu, false, false),
 		)
+	}
+}
+
+// SetTempVoiceHandler registers the /vc command and the voice state listener that powers
+// Level 2+ temporary/private voice channels.
+func (b *Bot) SetTempVoiceHandler(h *handlers.TempVoiceHandler) {
+	b.tempVoiceHandler = h
+	if h != nil {
+		b.RegisterCommand(
+			handlers.TempVoiceCommandDefinition(),
+			b.wrapHandler(h.HandleTempVoiceCommand, false, false),
+		)
+		b.session.AddHandler(h.HandleVoiceStateUpdate)
 	}
 }
 
@@ -620,6 +635,10 @@ func (b *Bot) handleInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 		}
 
 		if b.idVerifyHandler != nil && b.idVerifyHandler.HandleComponentInteraction(s, i) {
+			break
+		}
+
+		if b.tempVoiceHandler != nil && b.tempVoiceHandler.HandleComponentInteraction(s, i) {
 			break
 		}
 

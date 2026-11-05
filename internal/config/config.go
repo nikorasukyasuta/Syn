@@ -40,6 +40,10 @@ type Config struct {
 	AnnouncementChannelID    string // Optional: Channel ID where bot update announcements are posted
 	HoneypotChannelID        string // Optional: Channel ID for the Honeypot spam trap channel
 	QuoteChannelID           string // Optional: Channel ID for the Questionable Quotes Hall of Fame channel
+	TempVCCreateChannelID    string // Optional: "Create VC" voice channel; joining it spawns a temporary voice channel
+	WelcomeChannelID         string // Optional: Channel where new members get a welcome message
+	RolesChannelID           string // Optional: Reaction role (personal roles) channel linked from the welcome message
+	LevelRoleIDs             []string // Optional: Role IDs for Level 2 and above (any one unlocks temporary VC creation)
 	FiltersDir               string // Optional: Directory holding word filter JSON files (default: "./config/filters")
 	WebPort                  string // Optional: Port for web terms/privacy/health server (default: "8080")
 	WebBaseURL               string // Optional: Base public URL for terms/privacy links (default: "http://localhost:8080")
@@ -165,6 +169,10 @@ type DiscordIDs struct {
 	AnnouncementChannelID string   `json:"announcement_channel_id,omitempty"`
 	HoneypotChannelID     string   `json:"honeypot_channel_id,omitempty"`
 	QuoteChannelID        string   `json:"quote_channel_id,omitempty"`
+	TempVCCreateChannelID string   `json:"temp_vc_create_channel_id,omitempty"`
+	WelcomeChannelID      string   `json:"welcome_channel_id,omitempty"`
+	RolesChannelID        string   `json:"roles_channel_id,omitempty"`
+	LevelRoleIDs          []string `json:"level_role_ids,omitempty"`
 	WebBaseURL            string   `json:"web_base_url,omitempty"`
 
 	// Supports nested structure: "roles": { ... }, "channels": { ... }, "settings": { ... }
@@ -183,6 +191,7 @@ type DiscordIDs struct {
 		HelperRoleIDs       []string `json:"helper_role_ids,omitempty"`
 		IDCheckerRoleIDs    []string `json:"id_checker_role_ids,omitempty"`
 		IDReviewerRoleIDs   []string `json:"id_reviewer_role_ids,omitempty"`
+		LevelRoleIDs        []string `json:"level_role_ids,omitempty"`
 	} `json:"roles"`
 
 	Channels struct {
@@ -192,6 +201,9 @@ type DiscordIDs struct {
 		AnnouncementChannelID string `json:"announcement_channel_id,omitempty"`
 		HoneypotChannelID     string `json:"honeypot_channel_id,omitempty"`
 		QuoteChannelID        string `json:"quote_channel_id,omitempty"`
+		TempVCCreateChannelID string `json:"temp_vc_create_channel_id,omitempty"`
+		WelcomeChannelID      string `json:"welcome_channel_id,omitempty"`
+		RolesChannelID        string `json:"roles_channel_id,omitempty"`
 	} `json:"channels"`
 
 	Settings struct {
@@ -287,6 +299,18 @@ func LoadDiscordIDsFile(filePath string) (*DiscordIDs, error) {
 	if ids.QuoteChannelID == "" && ids.Channels.QuoteChannelID != "" {
 		ids.QuoteChannelID = ids.Channels.QuoteChannelID
 	}
+	if ids.TempVCCreateChannelID == "" && ids.Channels.TempVCCreateChannelID != "" {
+		ids.TempVCCreateChannelID = ids.Channels.TempVCCreateChannelID
+	}
+	if len(ids.LevelRoleIDs) == 0 && len(ids.Roles.LevelRoleIDs) > 0 {
+		ids.LevelRoleIDs = ids.Roles.LevelRoleIDs
+	}
+	if ids.WelcomeChannelID == "" {
+		ids.WelcomeChannelID = ids.Channels.WelcomeChannelID
+	}
+	if ids.RolesChannelID == "" {
+		ids.RolesChannelID = ids.Channels.RolesChannelID
+	}
 	if ids.WebBaseURL == "" && ids.Settings.WebBaseURL != "" {
 		ids.WebBaseURL = ids.Settings.WebBaseURL
 	}
@@ -376,6 +400,10 @@ func Load() (*Config, error) {
 	announcementChan := ""
 	honeypotChan := ""
 	quoteChan := ""
+	tempVCCreateChan := ""
+	welcomeChan := ""
+	rolesChan := ""
+	var levelRoles []string
 
 	if fileIDs != nil {
 		guildID = fileIDs.GuildID
@@ -396,6 +424,10 @@ func Load() (*Config, error) {
 		announcementChan = fileIDs.AnnouncementChannelID
 		honeypotChan = fileIDs.HoneypotChannelID
 		quoteChan = fileIDs.QuoteChannelID
+		tempVCCreateChan = fileIDs.TempVCCreateChannelID
+		welcomeChan = fileIDs.WelcomeChannelID
+		rolesChan = fileIDs.RolesChannelID
+		levelRoles = fileIDs.LevelRoleIDs
 	}
 
 	// 2. Fallback to environment variables if not populated by external IDs file
@@ -502,6 +534,23 @@ func Load() (*Config, error) {
 		quoteChan = strings.TrimSpace(os.Getenv("DISCORD_QUOTE_CHANNEL_ID"))
 		if quoteChan == "" {
 			quoteChan = strings.TrimSpace(os.Getenv("QUOTE_CHANNEL_ID"))
+		}
+	}
+
+	if tempVCCreateChan == "" {
+		tempVCCreateChan = strings.TrimSpace(os.Getenv("DISCORD_TEMP_VC_CREATE_CHANNEL_ID"))
+	}
+	if welcomeChan == "" {
+		welcomeChan = strings.TrimSpace(os.Getenv("DISCORD_WELCOME_CHANNEL_ID"))
+	}
+	if rolesChan == "" {
+		rolesChan = strings.TrimSpace(os.Getenv("DISCORD_ROLES_CHANNEL_ID"))
+	}
+	if len(levelRoles) == 0 {
+		for _, r := range strings.Split(os.Getenv("DISCORD_LEVEL_ROLE_IDS"), ",") {
+			if trimmed := strings.TrimSpace(r); trimmed != "" {
+				levelRoles = append(levelRoles, trimmed)
+			}
 		}
 	}
 
@@ -635,6 +684,10 @@ func Load() (*Config, error) {
 		AnnouncementChannelID:    announcementChan,
 		HoneypotChannelID:        honeypotChan,
 		QuoteChannelID:           quoteChan,
+		TempVCCreateChannelID:    tempVCCreateChan,
+		WelcomeChannelID:         welcomeChan,
+		RolesChannelID:           rolesChan,
+		LevelRoleIDs:             levelRoles,
 		FiltersDir:               filtersDir,
 		WebPort:                  webPort,
 		WebBaseURL:               webBaseURL,

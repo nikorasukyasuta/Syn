@@ -8,6 +8,7 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 
+	"syn/internal/discord/cache"
 	"syn/internal/discord/syncutil"
 	"syn/internal/service"
 )
@@ -20,6 +21,9 @@ type MemberJoinHandler struct {
 	joinAskToDMRoleID string
 	honeypotSvc       *service.HoneypotService
 	lockMgr           *syncutil.UserLockManager
+	welcomeChannelID  string
+	rolesChannelID    string
+	cache             *cache.ResourceCache
 	logger            *slog.Logger
 }
 
@@ -110,6 +114,8 @@ func (h *MemberJoinHandler) HandleGuildMemberAdd(s *discordgo.Session, m *discor
 	if askToDMRole != "" && askToDMRole != unverifiedRole {
 		h.assignRoleWithRetry(s, m.GuildID, m.User.ID, m.User.Username, askToDMRole, "ask_to_dm")
 	}
+
+	go h.sendWelcome(s, m.User)
 }
 
 func (h *MemberJoinHandler) resolveJoinAskToDMRole(s *discordgo.Session, guildID string) string {

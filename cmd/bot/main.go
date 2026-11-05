@@ -136,6 +136,7 @@ func main() {
 	memberHandler := handlers.NewMemberJoinHandler(cfg.GuildID, cfg.UnverifiedRoleID, logger)
 	memberHandler.SetJoinAskToDMRole(cfg.JoinAskToDMRoleID)
 	memberHandler.SetLockManager(lockMgr)
+	memberHandler.SetWelcome(cfg.WelcomeChannelID, cfg.RolesChannelID, resCache)
 
 	// Safeword / RED Alert Handler
 	safewordHandler := handlers.NewSafewordHandler(cfg, auditRepo, logger)
@@ -212,6 +213,11 @@ func main() {
 	quoteSvc := service.NewQuoteService(quoteRepo, auditRepo, logger)
 	quoteHandler := handlers.NewQuoteHandler(quoteSvc, cfg, resCache, logger)
 
+	// Level 2+ Temporary & Private Voice Channels (owner-managed, auto-deleted when empty)
+	tempVoiceRepo := postgres.NewTempVoiceRepo(dbPool)
+	tempVoiceSvc := service.NewTempVoiceService(tempVoiceRepo, cfg.LevelRoleIDs, logger)
+	tempVoiceHandler := handlers.NewTempVoiceHandler(tempVoiceSvc, cfg, lockMgr, logger)
+
 	// Public Web Server for Terms, Privacy Policy, Health, and Time-Series Metrics
 	webServer := web.NewServer(cfg.WebPort, logger)
 	if telemetryMonitor != nil {
@@ -249,6 +255,12 @@ func main() {
 	bot.SetSpoilerTTLHandler(spoilerTTLHandler)
 	bot.SetHoneypotHandler(honeypotHandler)
 	bot.SetQuoteHandler(quoteHandler)
+	if cfg.TempVCCreateChannelID != "" {
+		if !tempVoiceSvc.LevelGateConfigured() {
+			logger.Warn("temp voice enabled without level_role_ids; only Server Owners can create temporary voice channels")
+		}
+		bot.SetTempVoiceHandler(tempVoiceHandler)
+	}
 
 	// Initialize Honeypot Spam-Trap service before Start so active quarantines are loaded prior to member sweep
 	if err := honeypotSvc.Init(ctx, bot.Session(), cfg.GuildID, cfg.HoneypotChannelID, cfg.SpammerRoleID); err != nil {
@@ -274,6 +286,13 @@ func main() {
 	// Initialize Spoilered Photo TTL service (warm load user TTLs and resume pending deletion timers)
 	if err := spoilerTTLSvc.Init(ctx, bot.Session(), cfg.GuildID); err != nil {
 		logger.Warn("failed to initialize spoiler ttl service", "error", err)
+	}
+
+	// Restore temporary voice channels and start the empty-channel cleanup sweep
+	if cfg.TempVCCreateChannelID != "" {
+		if err := tempVoiceHandler.Init(ctx, bot.Session(), cfg.GuildID); err != nil {
+			logger.Warn("failed to initialize temporary voice channels", "error", err)
+		}
 	}
 
 	// Automatically provision or sync the read-only Ticket Creation Hub channel and its per-type posts.
