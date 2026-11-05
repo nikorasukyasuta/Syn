@@ -207,6 +207,11 @@ func main() {
 	honeypotHandler := handlers.NewHoneypotHandler(honeypotSvc, cfg, resCache, lockMgr, logger)
 	memberHandler.SetHoneypotService(honeypotSvc)
 
+	// Quote Hall of Fame Feature for Questionable Quotes
+	quoteRepo := postgres.NewQuoteRepo(dbPool)
+	quoteSvc := service.NewQuoteService(quoteRepo, auditRepo, logger)
+	quoteHandler := handlers.NewQuoteHandler(quoteSvc, cfg, resCache, logger)
+
 	// Public Web Server for Terms, Privacy Policy, Health, and Time-Series Metrics
 	webServer := web.NewServer(cfg.WebPort, logger)
 	if telemetryMonitor != nil {
@@ -243,10 +248,16 @@ func main() {
 	bot.SetTemplateHandler(templateHandler)
 	bot.SetSpoilerTTLHandler(spoilerTTLHandler)
 	bot.SetHoneypotHandler(honeypotHandler)
+	bot.SetQuoteHandler(quoteHandler)
 
 	// Initialize Honeypot Spam-Trap service before Start so active quarantines are loaded prior to member sweep
 	if err := honeypotSvc.Init(ctx, bot.Session(), cfg.GuildID, cfg.HoneypotChannelID, cfg.SpammerRoleID); err != nil {
 		logger.Warn("failed to initialize honeypot service", "error", err)
+	}
+
+	// Initialize Quote Hall of Fame service (restores winning custom status presence and begins weekly rollover worker)
+	if err := quoteSvc.Init(ctx, bot.Session(), cfg.GuildID, cfg.QuoteChannelID); err != nil {
+		logger.Warn("failed to initialize quote hall of fame service", "error", err)
 	}
 
 	// 5. Start the Bot

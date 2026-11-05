@@ -36,6 +36,7 @@ type Bot struct {
 	templateHandler   *handlers.TemplateHandler
 	spoilerTTLHandler *handlers.SpoilerTTLHandler
 	honeypotHandler   *handlers.HoneypotHandler
+	quoteHandler      *handlers.QuoteHandler
 	cmdQueue          *queue.CommandQueue
 	lockMgr         *syncutil.UserLockManager
 	rateLimiter     *ratelimit.UserRateLimiter
@@ -280,6 +281,22 @@ func (b *Bot) SetHoneypotHandler(h *handlers.HoneypotHandler) {
 			b.wrapHandler(h.HandleUnquarantineCommand, true, false),
 		)
 		b.session.AddHandler(h.HandleMessageCreate)
+	}
+}
+
+// SetQuoteHandler registers the Quote Hall of Fame slash commands (/quote)
+// and Message Context Menu ("Quote to Hall of Fame"), and binds vote button interactions.
+func (b *Bot) SetQuoteHandler(h *handlers.QuoteHandler) {
+	b.quoteHandler = h
+	if h != nil {
+		b.RegisterCommand(
+			handlers.QuoteCommandDefinition(),
+			b.wrapHandler(h.HandleQuoteCommand, false, false),
+		)
+		b.RegisterCommand(
+			handlers.QuoteMessageCommandDefinition(),
+			b.wrapHandler(h.HandleQuoteMessageContextMenu, false, false),
+		)
 	}
 }
 
@@ -574,6 +591,10 @@ func (b *Bot) handleInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 		}
 
 		if b.honeypotHandler != nil && b.honeypotHandler.HandleComponentInteraction(s, i) {
+			break
+		}
+
+		if b.quoteHandler != nil && b.quoteHandler.HandleComponentInteraction(s, i) {
 			break
 		}
 

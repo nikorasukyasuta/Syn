@@ -39,6 +39,7 @@ type Config struct {
 	TicketLogChannelID       string // Optional: Channel ID where ticket closures are logged
 	AnnouncementChannelID    string // Optional: Channel ID where bot update announcements are posted
 	HoneypotChannelID        string // Optional: Channel ID for the Honeypot spam trap channel
+	QuoteChannelID           string // Optional: Channel ID for the Questionable Quotes Hall of Fame channel
 	FiltersDir               string // Optional: Directory holding word filter JSON files (default: "./config/filters")
 	WebPort                  string // Optional: Port for web terms/privacy/health server (default: "8080")
 	WebBaseURL               string // Optional: Base public URL for terms/privacy links (default: "http://localhost:8080")
@@ -163,6 +164,7 @@ type DiscordIDs struct {
 	StaffAlertChannelID   string   `json:"staff_alert_channel_id"`
 	AnnouncementChannelID string   `json:"announcement_channel_id,omitempty"`
 	HoneypotChannelID     string   `json:"honeypot_channel_id,omitempty"`
+	QuoteChannelID        string   `json:"quote_channel_id,omitempty"`
 	WebBaseURL            string   `json:"web_base_url,omitempty"`
 
 	// Supports nested structure: "roles": { ... }, "channels": { ... }, "settings": { ... }
@@ -189,6 +191,7 @@ type DiscordIDs struct {
 		StaffAlertChannelID   string `json:"staff_alert_channel_id"`
 		AnnouncementChannelID string `json:"announcement_channel_id,omitempty"`
 		HoneypotChannelID     string `json:"honeypot_channel_id,omitempty"`
+		QuoteChannelID        string `json:"quote_channel_id,omitempty"`
 	} `json:"channels"`
 
 	Settings struct {
@@ -281,6 +284,9 @@ func LoadDiscordIDsFile(filePath string) (*DiscordIDs, error) {
 	if ids.HoneypotChannelID == "" && ids.Channels.HoneypotChannelID != "" {
 		ids.HoneypotChannelID = ids.Channels.HoneypotChannelID
 	}
+	if ids.QuoteChannelID == "" && ids.Channels.QuoteChannelID != "" {
+		ids.QuoteChannelID = ids.Channels.QuoteChannelID
+	}
 	if ids.WebBaseURL == "" && ids.Settings.WebBaseURL != "" {
 		ids.WebBaseURL = ids.Settings.WebBaseURL
 	}
@@ -369,6 +375,7 @@ func Load() (*Config, error) {
 	staffAlertChan := ""
 	announcementChan := ""
 	honeypotChan := ""
+	quoteChan := ""
 
 	if fileIDs != nil {
 		guildID = fileIDs.GuildID
@@ -388,6 +395,7 @@ func Load() (*Config, error) {
 		staffAlertChan = fileIDs.StaffAlertChannelID
 		announcementChan = fileIDs.AnnouncementChannelID
 		honeypotChan = fileIDs.HoneypotChannelID
+		quoteChan = fileIDs.QuoteChannelID
 	}
 
 	// 2. Fallback to environment variables if not populated by external IDs file
@@ -488,6 +496,12 @@ func Load() (*Config, error) {
 		honeypotChan = strings.TrimSpace(os.Getenv("DISCORD_HONEYPOT_CHANNEL_ID"))
 		if honeypotChan == "" {
 			honeypotChan = strings.TrimSpace(os.Getenv("HONEYPOT_CHANNEL_ID"))
+		}
+	}
+	if quoteChan == "" {
+		quoteChan = strings.TrimSpace(os.Getenv("DISCORD_QUOTE_CHANNEL_ID"))
+		if quoteChan == "" {
+			quoteChan = strings.TrimSpace(os.Getenv("QUOTE_CHANNEL_ID"))
 		}
 	}
 
@@ -620,6 +634,7 @@ func Load() (*Config, error) {
 		TicketLogChannelID:       ticketLog,
 		AnnouncementChannelID:    announcementChan,
 		HoneypotChannelID:        honeypotChan,
+		QuoteChannelID:           quoteChan,
 		FiltersDir:               filtersDir,
 		WebPort:                  webPort,
 		WebBaseURL:               webBaseURL,
