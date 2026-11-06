@@ -10,7 +10,22 @@ import (
 
 	"syn/internal/config"
 	"syn/internal/discord/cache"
-	"syn/internal/discord/handlers"
+	"syn/internal/discord/handlers/filter"
+	"syn/internal/discord/handlers/flash"
+	"syn/internal/discord/handlers/health"
+	"syn/internal/discord/handlers/honeypot"
+	"syn/internal/discord/handlers/id_verify"
+	"syn/internal/discord/handlers/legal"
+	"syn/internal/discord/handlers/member"
+	"syn/internal/discord/handlers/quote"
+	"syn/internal/discord/handlers/reaction_role"
+	"syn/internal/discord/handlers/safeword"
+	"syn/internal/discord/handlers/spoiler_ttl"
+	"syn/internal/discord/handlers/template"
+	"syn/internal/discord/handlers/temp_voice"
+	"syn/internal/discord/handlers/ticket"
+	"syn/internal/discord/handlers/verify"
+	versionhandler "syn/internal/discord/handlers/version"
 	"syn/internal/discord/queue"
 	"syn/internal/discord/ratelimit"
 	"syn/internal/discord/syncutil"
@@ -23,21 +38,21 @@ type Bot struct {
 	logger            *slog.Logger
 	routes            map[string]InteractionHandlerFunc
 	registeredCmds    []*discordgo.ApplicationCommand
-	rrHandler         *handlers.ReactionRoleHandler
-	memberHandler     *handlers.MemberJoinHandler
-	safewordHandler   *handlers.SafewordHandler
-	ticketHandler     *handlers.TicketHandler
-	healthHandler     *handlers.HealthHandler
-	versionHandler    *handlers.VersionHandler
-	filterHandler     *handlers.FilterHandler
-	flashHandler      *handlers.FlashHandler
-	legalHandler      *handlers.LegalHandler
-	idVerifyHandler   *handlers.IDVerifyHandler
-	templateHandler   *handlers.TemplateHandler
-	spoilerTTLHandler *handlers.SpoilerTTLHandler
-	honeypotHandler   *handlers.HoneypotHandler
-	quoteHandler      *handlers.QuoteHandler
-	tempVoiceHandler  *handlers.TempVoiceHandler
+	rrHandler         *reaction_role.ReactionRoleHandler
+	memberHandler     *member.MemberJoinHandler
+	safewordHandler   *safeword.SafewordHandler
+	ticketHandler     *ticket.TicketHandler
+	healthHandler     *health.HealthHandler
+	versionHandler    *versionhandler.VersionHandler
+	filterHandler     *filter.FilterHandler
+	flashHandler      *flash.FlashHandler
+	legalHandler      *legal.LegalHandler
+	idVerifyHandler   *id_verify.IDVerifyHandler
+	templateHandler   *template.TemplateHandler
+	spoilerTTLHandler *spoiler_ttl.SpoilerTTLHandler
+	honeypotHandler   *honeypot.HoneypotHandler
+	quoteHandler      *quote.QuoteHandler
+	tempVoiceHandler  *temp_voice.TempVoiceHandler
 	cmdQueue          *queue.CommandQueue
 	lockMgr           *syncutil.UserLockManager
 	rateLimiter       *ratelimit.UserRateLimiter
@@ -49,16 +64,16 @@ type Bot struct {
 func NewBot(
 	cfg *config.Config,
 	logger *slog.Logger,
-	verifyHandler *handlers.VerifyHandler,
-	rrHandler *handlers.ReactionRoleHandler,
-	memberHandler *handlers.MemberJoinHandler,
-	safewordHandler *handlers.SafewordHandler,
-	ticketHandler *handlers.TicketHandler,
-	healthHandler *handlers.HealthHandler,
-	versionHandler *handlers.VersionHandler,
-	filterHandler *handlers.FilterHandler,
-	flashHandler *handlers.FlashHandler,
-	legalHandler *handlers.LegalHandler,
+	verifyHandler *verify.VerifyHandler,
+	rrHandler *reaction_role.ReactionRoleHandler,
+	memberHandler *member.MemberJoinHandler,
+	safewordHandler *safeword.SafewordHandler,
+	ticketHandler *ticket.TicketHandler,
+	healthHandler *health.HealthHandler,
+	versionHandler *versionhandler.VersionHandler,
+	filterHandler *filter.FilterHandler,
+	flashHandler *flash.FlashHandler,
+	legalHandler *legal.LegalHandler,
 	cmdQueue *queue.CommandQueue,
 	lockMgr *syncutil.UserLockManager,
 	resCache *cache.ResourceCache,
@@ -106,7 +121,7 @@ func NewBot(
 	// 1. Register /verify-member (Server Staff, Server Helpers & ID Checkers)
 	if verifyHandler != nil {
 		b.RegisterCommand(
-			handlers.VerifyCommandDefinition(),
+			verify.VerifyCommandDefinition(),
 			b.wrapRolesHandler(verifyHandler.HandleVerifyCommand, b.cfg.IDVerifyReviewerRoleIDs(), false),
 		)
 	}
@@ -114,7 +129,7 @@ func NewBot(
 	// 2. Register /reaction-panel (Staff & Server Helpers Only)
 	if rrHandler != nil {
 		b.RegisterCommand(
-			handlers.ReactionRoleCommandDefinition(),
+			reaction_role.ReactionRoleCommandDefinition(),
 			b.wrapHandler(rrHandler.HandlePanelCommand, true, false),
 		)
 		session.AddHandler(rrHandler.HandleReactionAdd)
@@ -130,12 +145,12 @@ func NewBot(
 	if safewordHandler != nil {
 		// /red is public to ALL server members and exempt from command rate limiting
 		b.RegisterCommand(
-			handlers.RedCommandDefinition(),
+			safeword.RedCommandDefinition(),
 			b.wrapHandler(safewordHandler.HandleRedCommand, false, true),
 		)
 		// /clear-slowmode is Staff & Server Helpers Only
 		b.RegisterCommand(
-			handlers.ClearSlowmodeCommandDefinition(),
+			safeword.ClearSlowmodeCommandDefinition(),
 			b.wrapHandler(safewordHandler.HandleClearSlowmodeCommand, true, false),
 		)
 		// Listen for 🛑 reaction trigger on any message
@@ -145,7 +160,7 @@ func NewBot(
 	// 5. Register /ticket (All Users for open/close; Staff for panel)
 	if ticketHandler != nil {
 		b.RegisterCommand(
-			handlers.TicketCommandDefinition(),
+			ticket.TicketCommandDefinition(),
 			b.wrapHandler(ticketHandler.HandleTicketCommand, false, false),
 		)
 	}
@@ -153,7 +168,7 @@ func NewBot(
 	// 6. Register /health (Public nominal status; Staff full infrastructure diagnostics)
 	if healthHandler != nil {
 		b.RegisterCommand(
-			handlers.HealthCommandDefinition(),
+			health.HealthCommandDefinition(),
 			b.wrapHandler(healthHandler.HandleHealthCommand, false, false),
 		)
 	}
@@ -162,11 +177,11 @@ func NewBot(
 	// and /announce-update (Staff command to post embedded update announcement)
 	if versionHandler != nil {
 		b.RegisterCommand(
-			handlers.VersionCommandDefinition(),
+			versionhandler.VersionCommandDefinition(),
 			b.wrapHandler(versionHandler.HandleVersionCommand, false, false),
 		)
 		b.RegisterCommand(
-			handlers.AnnounceUpdateCommandDefinition(),
+			versionhandler.AnnounceUpdateCommandDefinition(),
 			b.wrapHandler(versionHandler.HandleAnnounceUpdateCommand, true, false),
 		)
 	}
@@ -174,11 +189,11 @@ func NewBot(
 	// 8. Register Word Filter and Moderation Warnings Handlers
 	if filterHandler != nil {
 		b.RegisterCommand(
-			handlers.FilterCommandDefinition(),
+			filter.FilterCommandDefinition(),
 			b.wrapHandler(filterHandler.HandleFilterCommand, true, false),
 		)
 		b.RegisterCommand(
-			handlers.WarningsCommandDefinition(),
+			filter.WarningsCommandDefinition(),
 			b.wrapHandler(filterHandler.HandleWarningsCommand, true, false),
 		)
 		session.AddHandler(filterHandler.HandleMessageCreate)
@@ -187,7 +202,7 @@ func NewBot(
 	// 9. Register Flash & Dash Photo Channels (Staff for config; public message interceptor)
 	if flashHandler != nil {
 		b.RegisterCommand(
-			handlers.FlashCommandDefinition(),
+			flash.FlashCommandDefinition(),
 			b.wrapHandler(flashHandler.HandleFlashCommand, true, false),
 		)
 		session.AddHandler(flashHandler.HandleMessageCreate)
@@ -196,11 +211,11 @@ func NewBot(
 	// 10. Register Legal & Privacy Slash Commands (Public Ephemeral)
 	if legalHandler != nil {
 		b.RegisterCommand(
-			handlers.TermsCommandDefinition(),
+			legal.TermsCommandDefinition(),
 			b.wrapHandler(legalHandler.HandleTermsCommand, false, false),
 		)
 		b.RegisterCommand(
-			handlers.PrivacyCommandDefinition(),
+			legal.PrivacyCommandDefinition(),
 			b.wrapHandler(legalHandler.HandlePrivacyCommand, false, false),
 		)
 	}
@@ -243,11 +258,11 @@ func (b *Bot) RegisterCommand(cmd *discordgo.ApplicationCommand, handler Interac
 
 // SetIDVerifyHandler registers the dedicated 18+ ID Verification command suite
 // (accessible to Server Staff, Server Helpers, and ID Checkers) and binds its component and modal handlers.
-func (b *Bot) SetIDVerifyHandler(h *handlers.IDVerifyHandler) {
+func (b *Bot) SetIDVerifyHandler(h *id_verify.IDVerifyHandler) {
 	b.idVerifyHandler = h
 	if h != nil {
 		b.RegisterCommand(
-			handlers.IDVerifyCommandDefinition(),
+			id_verify.IDVerifyCommandDefinition(),
 			b.wrapRolesHandler(h.HandleIDVerifyCommand, b.cfg.IDVerifyReviewerRoleIDs(), false),
 		)
 	}
@@ -255,12 +270,12 @@ func (b *Bot) SetIDVerifyHandler(h *handlers.IDVerifyHandler) {
 
 // SetSpoilerTTLHandler registers the public /privacy-mode command, component interaction handler,
 // and automatic spoilered photo TTL message listener.
-func (b *Bot) SetSpoilerTTLHandler(h *handlers.SpoilerTTLHandler) {
+func (b *Bot) SetSpoilerTTLHandler(h *spoiler_ttl.SpoilerTTLHandler) {
 	b.spoilerTTLHandler = h
 	if h != nil {
 		wrapped := b.wrapHandler(h.HandleSpoilerTTLCommand, false, false)
 		b.RegisterCommand(
-			handlers.SpoilerTTLCommandDefinition(),
+			spoiler_ttl.SpoilerTTLCommandDefinition(),
 			wrapped,
 		)
 		b.routes["spoiler-ttl"] = wrapped
@@ -270,16 +285,16 @@ func (b *Bot) SetSpoilerTTLHandler(h *handlers.SpoilerTTLHandler) {
 
 // SetHoneypotHandler registers the Staff-only /honeypot and /unquarantine commands,
 // the Honeypot channel message listener, and the staff alert release button handler.
-func (b *Bot) SetHoneypotHandler(h *handlers.HoneypotHandler) {
+func (b *Bot) SetHoneypotHandler(h *honeypot.HoneypotHandler) {
 	b.honeypotHandler = h
 	if h != nil {
 		h.AttachSession(b.session)
 		b.RegisterCommand(
-			handlers.HoneypotCommandDefinition(),
+			honeypot.HoneypotCommandDefinition(),
 			b.wrapHandler(h.HandleHoneypotCommand, true, false),
 		)
 		b.RegisterCommand(
-			handlers.UnquarantineCommandDefinition(),
+			honeypot.UnquarantineCommandDefinition(),
 			b.wrapHandler(h.HandleUnquarantineCommand, true, false),
 		)
 		b.session.AddHandler(h.HandleMessageCreate)
@@ -288,15 +303,15 @@ func (b *Bot) SetHoneypotHandler(h *handlers.HoneypotHandler) {
 
 // SetQuoteHandler registers the Quote Hall of Fame slash commands (/quote)
 // and Message Context Menu ("Quote to Hall of Fame"), and binds vote button interactions.
-func (b *Bot) SetQuoteHandler(h *handlers.QuoteHandler) {
+func (b *Bot) SetQuoteHandler(h *quote.QuoteHandler) {
 	b.quoteHandler = h
 	if h != nil {
 		b.RegisterCommand(
-			handlers.QuoteCommandDefinition(),
+			quote.QuoteCommandDefinition(),
 			b.wrapHandler(h.HandleQuoteCommand, false, false),
 		)
 		b.RegisterCommand(
-			handlers.QuoteMessageCommandDefinition(),
+			quote.QuoteMessageCommandDefinition(),
 			b.wrapHandler(h.HandleQuoteMessageContextMenu, false, false),
 		)
 	}
@@ -304,11 +319,11 @@ func (b *Bot) SetQuoteHandler(h *handlers.QuoteHandler) {
 
 // SetTempVoiceHandler registers the /vc command and the voice state listener that powers
 // Level 2+ temporary/private voice channels.
-func (b *Bot) SetTempVoiceHandler(h *handlers.TempVoiceHandler) {
+func (b *Bot) SetTempVoiceHandler(h *temp_voice.TempVoiceHandler) {
 	b.tempVoiceHandler = h
 	if h != nil {
 		b.RegisterCommand(
-			handlers.TempVoiceCommandDefinition(),
+			temp_voice.TempVoiceCommandDefinition(),
 			b.wrapHandler(h.HandleTempVoiceCommand, false, false),
 		)
 		b.session.AddHandler(h.HandleVoiceStateUpdate)
@@ -317,15 +332,15 @@ func (b *Bot) SetTempVoiceHandler(h *handlers.TempVoiceHandler) {
 
 // SetTemplateHandler registers the Administrator-gated server template export and apply
 // slash commands (/template-export and /template-apply).
-func (b *Bot) SetTemplateHandler(h *handlers.TemplateHandler) {
+func (b *Bot) SetTemplateHandler(h *template.TemplateHandler) {
 	b.templateHandler = h
 	if h != nil {
 		b.RegisterCommand(
-			handlers.TemplateExportCommandDefinition(),
+			template.TemplateExportCommandDefinition(),
 			b.wrapAdminHandler(h.HandleExportCommand),
 		)
 		b.RegisterCommand(
-			handlers.TemplateApplyCommandDefinition(),
+			template.TemplateApplyCommandDefinition(),
 			b.wrapAdminHandler(h.HandleApplyCommand),
 		)
 	}

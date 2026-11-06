@@ -1,0 +1,436 @@
+package id_verify
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/bwmarrin/discordgo"
+
+	"syn/internal/discord/handlers/common"
+	"syn/internal/domain"
+)
+
+func (h *IDVerifyHandler) processStartVerification(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if i.Member == nil || i.Member.User == nil {
+		return
+	}
+	caller := i.Member.User
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Immediately defer interaction response to prevent Discord 3-second timeout
+	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Flags: discordgo.MessageFlagsEphemeral,
+		},
+	})
+
+	guildID := i.GuildID
+	if guildID == "" {
+		guildID = h.cfg.GuildID
+	}
+
+	// 2. Check if user already has an open pending ID verification request (users who are already verified are still allowed to open a ticket)
+	existingReq, err := h.svc.CheckCanOpenRequest(ctx, guildID, caller.ID)
+	if errors.Is(err, domain.ErrIDVerifyRequestAlreadyOpen) && existingReq != nil {
+		h.sendDeferredFollowup(s, i, fmt.Sprintf(
+			"⚠️ You already have an open 18+ ID verification session in <#%s>. Please upload your verification photo there.",
+			existingReq.ChannelID,
+		))
+		return
+	}
+	if err != nil {
+		h.logger.Error("error validating ID verification eligibility", "error", err, "user_id", caller.ID)
+		h.sendDeferredFollowup(s, i, "❌ An error occurred while validating your verification status. Please try again.")
+		return
+	}
+
+	// 3. Resolve parent category
+	categoryID := h.resolveVerificationCategory(s, guildID)
+
+	// 4. Construct permission overwrites: Server Staff + Server Helpers + ID Reviewers + Applicant + Bot
+	botID := ""
+	if s.State != nil && s.State.User != nil {
+		botID = s.State.User.ID
+	}
+	reviewerRoleIDs := h.resolveReviewerRoleIDs(s, guildID)
+	overwrites := h.buildChannelOverwritesWithRoles(guildID, caller.ID, botID, reviewerRoleIDs)
+
+	// 5. Generate sanitized channel name
+	cleanName := common.SanitizeChannelName(strings.ToLower(caller.Username))
+	if cleanName == "" {
+		cleanName = caller.ID
+	}
+	if len(cleanName) > 15 {
+		cleanName = cleanName[:15]
+	}
+	channelName := fmt.Sprintf("id-verify-%s", cleanName)
+
+	// 6. Create private ID verification channel
+	createdChannel, err := s.GuildChannelCreateComplex(guildID, discordgo.GuildChannelCreateData{
+		Name:                 channelName,
+		Type:                 discordgo.ChannelTypeGuildText,
+		ParentID:             categoryID,
+		PermissionOverwrites: overwrites,
+		Topic:                fmt.Sprintf("18+ ID Verification for %s (%s) — Staff, Helpers & ID Reviewers", caller.Username, caller.ID),
+	})
+	if err != nil {
+		h.logger.Error("failed to create ID verification channel", "error", err, "guild_id", guildID, "user_id", caller.ID)
+		h.sendDeferredFollowup(s, i, "❌ Failed to create private verification channel. Please verify bot permissions ('Manage Channels').")
+		return
+	}
+
+	// 7. Record request in database
+	req, err := h.svc.CreateRequest(ctx, guildID, createdChannel.ID, caller.ID)
+	if err != nil {
+		h.logger.Error("failed to record ID verification request in DB", "error", err, "channel_id", createdChannel.ID)
+		_, _ = s.ChannelDelete(createdChannel.ID)
+		h.sendDeferredFollowup(s, i, "❌ Database error creating verification session. Please contact staff.")
+		return
+	}
+
+	// 8. Post instructions embed and reviewer buttons in the new channel
+	h.sendVerificationChannelWelcome(s, createdChannel.ID, caller.ID, req, reviewerRoleIDs)
+
+	// 9. Notify user ephemerally
+	h.sendDeferredFollowup(s, i, fmt.Sprintf("🪪 Your private **18+ ID Verification** channel has been opened: <#%s>", createdChannel.ID))
+}
+
+func (h *IDVerifyHandler) executeApprove(
+	s *discordgo.Session,
+	i *discordgo.InteractionCreate,
+	targetUserID, channelID, notes string,
+	fromButton bool,
+) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	guildID := i.GuildID
+	if guildID == "" {
+		guildID = h.cfg.GuildID
+	}
+
+	// If targetUserID was not provided, attempt to resolve it from the channel's active request
+	if targetUserID == "" && channelID != "" {
+		if req, err := h.svc.GetRequestByChannel(ctx, guildID, channelID); err == nil && req != nil {
+			targetUserID = req.UserID
+		}
+	}
+
+	if targetUserID == "" {
+		h.respondEphemeral(s, i, "❌ Please specify a `member` or run `/id-verify approve` inside an active `id-verify-*` channel.")
+		return
+	}
+
+	if h.lockMgr != nil {
+		unlock := h.lockMgr.Lock(targetUserID)
+		defer unlock()
+	}
+
+	ver, req, err := h.svc.Approve(ctx, guildID, i.Member.User.ID, i.Member.Roles, targetUserID, channelID, notes)
+	if err != nil {
+		h.respondEphemeral(s, i, fmt.Sprintf("❌ Approval failed: %v", err))
+		return
+	}
+
+	// 1. Remove Unverified role
+	if h.cfg.UnverifiedRoleID != "" {
+		if rErr := s.GuildMemberRoleRemove(guildID, ver.DiscordUserID, h.cfg.UnverifiedRoleID); rErr != nil {
+			h.logger.Warn("failed to remove unverified role on ID approve",
+				"guild_id", guildID,
+				"user_id", ver.DiscordUserID,
+				"error", rErr,
+			)
+		}
+	}
+
+	// 2. Grant standard Verified role so the member always receives base verification as well
+	if h.cfg.VerifiedRoleID != "" {
+		if aErr := s.GuildMemberRoleAdd(guildID, ver.DiscordUserID, h.cfg.VerifiedRoleID); aErr != nil {
+			h.logger.Error("failed to assign verified role on ID approve",
+				"guild_id", guildID,
+				"user_id", ver.DiscordUserID,
+				"role_id", h.cfg.VerifiedRoleID,
+				"error", aErr,
+			)
+			h.respondEphemeral(s, i, "⚠️ Database updated, but failed to assign Discord Verified role. Check bot role hierarchy.")
+			return
+		}
+	}
+
+	// 3. Grant dedicated 18+ ID Verified role
+	idRoleID := h.idVerifiedRoleID()
+	if idRoleID != "" && idRoleID != h.cfg.VerifiedRoleID {
+		if aErr := s.GuildMemberRoleAdd(guildID, ver.DiscordUserID, idRoleID); aErr != nil {
+			h.logger.Error("failed to assign ID verified role on ID approve",
+				"guild_id", guildID,
+				"user_id", ver.DiscordUserID,
+				"role_id", idRoleID,
+				"error", aErr,
+			)
+			h.respondEphemeral(s, i, "⚠️ Database updated, but failed to assign Discord ID Verified role. Check bot role hierarchy.")
+			return
+		}
+	}
+
+	reviewNotes := notes
+	if req != nil && req.ReviewReason != "" {
+		reviewNotes = req.ReviewReason
+	}
+
+	// 4. Log approval to staff log channel
+	h.logIDVerifyEvent(s, guildID, "✅ 18+ ID Verification Approved", 0x2ECC71, ver.DiscordUserID, i.Member.User.ID, reviewNotes)
+
+	// 5. If associated with an id-verify channel, notify and purge channel in 5 seconds so ID photos are never retained
+	if req != nil && req.ChannelID != "" {
+		approveEmbed := &discordgo.MessageEmbed{
+			Title: "✅ 18+ ID Verification Approved",
+			Description: fmt.Sprintf(
+				"<@%s> has been verified as **18+** by <@%s> and granted the **Verified** and **ID Verified** roles!\n\n"+
+					"🔒 *For your privacy, this channel and all uploaded ID images will be permanently deleted in 5 seconds.*",
+				ver.DiscordUserID,
+				i.Member.User.ID,
+			),
+			Color:     0x2ECC71,
+			Timestamp: time.Now().UTC().Format(time.RFC3339),
+		}
+
+		if fromButton || req.ChannelID == i.ChannelID {
+			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+				Type: discordgo.InteractionResponseChannelMessageWithSource,
+				Data: &discordgo.InteractionResponseData{
+					Embeds: []*discordgo.MessageEmbed{approveEmbed},
+				},
+			})
+		} else {
+			_, _ = s.ChannelMessageSendEmbed(req.ChannelID, approveEmbed)
+			h.respondEphemeral(s, i, fmt.Sprintf("✅ Approved 18+ ID verification for <@%s> (granted Verified & ID Verified roles) and scheduled <#%s> for deletion.", ver.DiscordUserID, req.ChannelID))
+		}
+
+		chToDelete := req.ChannelID
+		time.AfterFunc(5*time.Second, func() {
+			if _, err := s.ChannelDelete(chToDelete); err != nil {
+				h.logger.Warn("failed to auto-delete approved ID verification channel", "channel_id", chToDelete, "error", err)
+			}
+		})
+		return
+	}
+
+	h.respondEphemeral(s, i, fmt.Sprintf("✅ Successfully approved 18+ ID verification for <@%s> and granted the Verified and ID Verified roles.", ver.DiscordUserID))
+}
+
+func (h *IDVerifyHandler) executeDeny(
+	s *discordgo.Session,
+	i *discordgo.InteractionCreate,
+	targetUserID, channelID, reason string,
+	fromModal bool,
+) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	guildID := i.GuildID
+	if guildID == "" {
+		guildID = h.cfg.GuildID
+	}
+
+	req, err := h.svc.Deny(ctx, guildID, i.Member.User.ID, i.Member.Roles, targetUserID, channelID, reason)
+	if err != nil {
+		if errors.Is(err, domain.ErrIDVerifyRequestNotFound) {
+			h.respondEphemeral(s, i, "❌ No active pending ID verification request found for this channel or member.")
+			return
+		}
+		if errors.Is(err, domain.ErrIDVerifyAlreadyReviewed) {
+			h.respondEphemeral(s, i, "⚠️ This ID verification request has already been reviewed.")
+			return
+		}
+		h.respondEphemeral(s, i, fmt.Sprintf("❌ Denial failed: %v", err))
+		return
+	}
+
+	// Log denial to staff log channel
+	h.logIDVerifyEvent(s, guildID, "❌ 18+ ID Verification Denied", 0xE74C3C, req.UserID, i.Member.User.ID, req.ReviewReason)
+
+	denyEmbed := &discordgo.MessageEmbed{
+		Title: "❌ 18+ ID Verification Denied",
+		Description: fmt.Sprintf(
+			"The ID verification request for <@%s> was denied by <@%s>.\n\n"+
+				"**Reason:** %s\n\n"+
+				"🔒 *This channel and any uploaded photos will be permanently deleted in 5 seconds.*",
+			req.UserID,
+			i.Member.User.ID,
+			req.ReviewReason,
+		),
+		Color:     0xE74C3C,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	}
+
+	if fromModal || req.ChannelID == i.ChannelID {
+		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseChannelMessageWithSource,
+			Data: &discordgo.InteractionResponseData{
+				Embeds: []*discordgo.MessageEmbed{denyEmbed},
+			},
+		})
+	} else {
+		_, _ = s.ChannelMessageSendEmbed(req.ChannelID, denyEmbed)
+		h.respondEphemeral(s, i, fmt.Sprintf("✅ Denied ID verification for <@%s> and scheduled <#%s> for deletion.", req.UserID, req.ChannelID))
+	}
+
+	chToDelete := req.ChannelID
+	time.AfterFunc(5*time.Second, func() {
+		if _, err := s.ChannelDelete(chToDelete); err != nil {
+			h.logger.Warn("failed to auto-delete denied ID verification channel", "channel_id", chToDelete, "error", err)
+		}
+	})
+}
+
+func (h *IDVerifyHandler) promptDenyModal(s *discordgo.Session, i *discordgo.InteractionCreate, targetUserID string) {
+	err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseModal,
+		Data: &discordgo.InteractionResponseData{
+			CustomID: "modal_id_verify_deny:" + targetUserID,
+			Title:    "Deny 18+ ID Verification",
+			Components: []discordgo.MessageComponent{
+				discordgo.ActionsRow{
+					Components: []discordgo.MessageComponent{
+						discordgo.TextInput{
+							CustomID:    "deny_reason",
+							Label:       "Reason for Denial",
+							Style:       discordgo.TextInputParagraph,
+							Placeholder: "e.g. DOB was unreadable, missing handwritten username/date note...",
+							Required:    true,
+							MaxLength:   500,
+						},
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		h.logger.Error("failed to display ID verification deny modal", "error", err)
+	}
+}
+
+func (h *IDVerifyHandler) sendVerificationChannelWelcome(
+	s *discordgo.Session,
+	channelID, userID string,
+	req *domain.IDVerificationRequest,
+	reviewerRoleIDs []string,
+) {
+	embed := &discordgo.MessageEmbed{
+		Title: "🪪  18+ Age & ID Verification Session",
+		Description: fmt.Sprintf(
+			"Welcome <@%s>!\n\n"+
+				"To complete your **18+ Age Verification** and unlock adult community channels, please upload **clear photo(s)** containing:\n\n"+
+				"1️⃣ **Government-Issued Photo ID**\n"+
+				"   • Your **Date of Birth (DOB)** must be fully legible.\n"+
+				"   • *For your privacy, feel free to blur or cover your full name, home address, document number, and portrait photo — we only verify your DOB.*\n\n"+
+				"2️⃣ **Physical Handwritten Note**\n"+
+				"   • A real paper note placed next to your ID displaying:\n"+
+				"     ↳ Your Discord Username (`<@%s>`)\n"+
+				"     ↳ Today's Date\n\n"+
+				"3️⃣ **Selfie with ID**\n"+
+				"   • A clear photo of you holding your physical government-issued ID next to your face.\n\n"+
+				"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"+
+				"🔒 **Zero Data Retention Guarantee**\n"+
+				"This channel is strictly isolated to you and authorized reviewers. Once approved or closed, **this channel and all uploaded images are permanently deleted**."+
+				"If you wish to ID verify with a specific reviewer for comfort, please inform us and we will do our best to ensure your request is honored.",
+			userID, userID,
+		),
+		Color: 0x5865F2,
+		Fields: []*discordgo.MessageEmbedField{
+			{
+				Name:   "Applicant",
+				Value:  fmt.Sprintf("<@%s>", userID),
+				Inline: true,
+			},
+			{
+				Name:   "Status",
+				Value:  "🟡 Pending Review",
+				Inline: true,
+			},
+			{
+				Name:   "Reviewer Actions",
+				Value:  "Authorized reviewers: click **Approve** or **Deny** below to conclude the session.",
+				Inline: false,
+			},
+		},
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: "Syn Security Suite • 18+ ID Verification • Zero Image Retention",
+		},
+		Timestamp: req.CreatedAt.Format(time.RFC3339),
+	}
+
+	staffControls := discordgo.ActionsRow{
+		Components: []discordgo.MessageComponent{
+			discordgo.Button{
+				CustomID: "btn_id_verify_approve:" + userID,
+				Label:    "Approve (18+)",
+				Style:    discordgo.SuccessButton,
+				Emoji:    &discordgo.ComponentEmoji{Name: "✅"},
+			},
+			discordgo.Button{
+				CustomID: "btn_id_verify_deny:" + userID,
+				Label:    "Deny",
+				Style:    discordgo.DangerButton,
+				Emoji:    &discordgo.ComponentEmoji{Name: "❌"},
+			},
+		},
+	}
+
+	var rolePings strings.Builder
+	for _, roleID := range reviewerRoleIDs {
+		if roleID != "" {
+			rolePings.WriteString(fmt.Sprintf("<@&%s> ", roleID))
+		}
+	}
+	content := strings.TrimSpace(fmt.Sprintf("<@%s> %s", userID, strings.TrimSpace(rolePings.String())))
+
+	_, err := s.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
+		Content:    content,
+		Embeds:     []*discordgo.MessageEmbed{embed},
+		Components: []discordgo.MessageComponent{staffControls},
+	})
+	if err != nil {
+		h.logger.Error("failed to post welcome message to ID verification channel", "channel_id", channelID, "error", err)
+	}
+}
+
+// BuildIDVerifyPanelEmbed generates the persistent 18+ ID Verification panel embed.
+func BuildIDVerifyPanelEmbed() *discordgo.MessageEmbed {
+	return &discordgo.MessageEmbed{
+		Title: "🪪  18+ Age & ID Verification",
+		Description: "Welcome! This server hosts adult community spaces that require **18+ Age Verification**.\n\n" +
+			"**Verification Requirements:**\n" +
+			"• **Government-Issued Photo ID** *(DOB visible; name, address, and document # can be blurred)*\n" +
+			"• **Handwritten Note** with your Discord username & today's date next to your ID\n" +
+			"• **Selfie with ID** holding your physical government-issued ID\n\n" +
+			"**Privacy Assurance:**\n" +
+			"Your submission is conducted in a private channel visible only to you and authorized staff. Upon review, **all images and the channel are permanently deleted**.",
+		Color: 0x5865F2,
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: "Syn Security Suite • Zero ID Image Retention",
+		},
+	}
+}
+
+// BuildIDVerifyPanelButtons generates the interactive button row for the 18+ ID Verification panel.
+func BuildIDVerifyPanelButtons() []discordgo.MessageComponent {
+	return []discordgo.MessageComponent{
+		discordgo.ActionsRow{
+			Components: []discordgo.MessageComponent{
+				discordgo.Button{
+					CustomID: "btn_id_verify_start",
+					Label:    "Start 18+ ID Verification",
+					Style:    discordgo.PrimaryButton,
+					Emoji:    &discordgo.ComponentEmoji{Name: "🪪"},
+				},
+			},
+		},
+	}
+}
+

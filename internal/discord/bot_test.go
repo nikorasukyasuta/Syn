@@ -10,7 +10,17 @@ import (
 
 	"syn/internal/config"
 	"syn/internal/discord/cache"
-	"syn/internal/discord/handlers"
+	"syn/internal/discord/handlers/filter"
+	"syn/internal/discord/handlers/flash"
+	"syn/internal/discord/handlers/health"
+	"syn/internal/discord/handlers/id_verify"
+	"syn/internal/discord/handlers/legal"
+	"syn/internal/discord/handlers/member"
+	"syn/internal/discord/handlers/reaction_role"
+	"syn/internal/discord/handlers/safeword"
+	"syn/internal/discord/handlers/ticket"
+	"syn/internal/discord/handlers/verify"
+	versionhandler "syn/internal/discord/handlers/version"
 	"syn/internal/discord/queue"
 	"syn/internal/discord/syncutil"
 	"syn/internal/service"
@@ -30,19 +40,19 @@ func TestNewBot_Success(t *testing.T) {
 	silentLogger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 
 	lockMgr := syncutil.NewUserLockManager()
-	verifyHandler := handlers.NewVerifyHandler(nil, cfg.VerifiedRoleID, cfg.UnverifiedRoleID, lockMgr)
-	rrHandler := handlers.NewReactionRoleHandler(nil, silentLogger)
-	memberHandler := handlers.NewMemberJoinHandler(cfg.GuildID, cfg.UnverifiedRoleID, silentLogger)
+	verifyHandler := verify.NewVerifyHandler(nil, cfg.VerifiedRoleID, cfg.UnverifiedRoleID, lockMgr)
+	rrHandler := reaction_role.NewReactionRoleHandler(nil, silentLogger)
+	memberHandler := member.NewMemberJoinHandler(cfg.GuildID, cfg.UnverifiedRoleID, silentLogger)
 	resCache := cache.NewResourceCache(silentLogger)
-	safewordHandler := handlers.NewSafewordHandler(cfg, nil, silentLogger)
-	healthHandler := handlers.NewHealthHandler(cfg.StaffRoleIDs, nil, nil, lockMgr)
-	versionHandler := handlers.NewVersionHandler()
+	safewordHandler := safeword.NewSafewordHandler(cfg, nil, silentLogger)
+	healthHandler := health.NewHealthHandler(cfg.StaffRoleIDs, nil, nil, lockMgr)
+	versionHandler := versionhandler.NewVersionHandler()
 	filterSvc := service.NewWordFilterService(nil, cfg.StaffRoleIDs, silentLogger)
 	ticketSvc := service.NewTicketService(nil, cfg.StaffRoleIDs, silentLogger)
-	filterHandler := handlers.NewFilterHandler(filterSvc, ticketSvc, cfg, resCache, silentLogger)
+	filterHandler := filter.NewFilterHandler(filterSvc, ticketSvc, cfg, resCache, silentLogger)
 	flashSvc := service.NewFlashDashService(nil, cfg.StaffRoleIDs, silentLogger)
-	flashHandler := handlers.NewFlashHandler(flashSvc, cfg, silentLogger)
-	legalHandler := handlers.NewLegalHandler(cfg)
+	flashHandler := flash.NewFlashHandler(flashSvc, cfg, silentLogger)
+	legalHandler := legal.NewLegalHandler(cfg)
 
 	bot, err := NewBot(
 		cfg,
@@ -99,7 +109,7 @@ func TestNewBot_Success(t *testing.T) {
 	}
 
 	idVerifySvc := service.NewIDVerificationService(nil, nil, nil, cfg.StaffRoleIDs, silentLogger)
-	idVerifyHandler := handlers.NewIDVerifyHandler(idVerifySvc, cfg, resCache, lockMgr, silentLogger)
+	idVerifyHandler := id_verify.NewIDVerifyHandler(idVerifySvc, cfg, resCache, lockMgr, silentLogger)
 	bot.SetIDVerifyHandler(idVerifyHandler)
 	if _, ok := bot.routes["id-verify"]; !ok {
 		t.Error("expected /id-verify to be registered in bot.routes")
@@ -213,7 +223,7 @@ func TestBot_TicketInteractionRouting(t *testing.T) {
 		StaffRoleIDs:     []string{"role_staff_1"},
 	}
 	silentLogger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	svc := handlers.NewTicketHandler(nil, cfg, nil, silentLogger)
+	svc := ticket.NewTicketHandler(nil, cfg, nil, silentLogger)
 
 	bot, err := NewBot(cfg, silentLogger, nil, nil, nil, nil, svc, nil, nil, nil, nil, nil, nil, nil, nil)
 	if err != nil {

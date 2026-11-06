@@ -13,7 +13,22 @@ import (
 	"syn/internal/config"
 	"syn/internal/discord"
 	"syn/internal/discord/cache"
-	"syn/internal/discord/handlers"
+	"syn/internal/discord/handlers/filter"
+	"syn/internal/discord/handlers/flash"
+	"syn/internal/discord/handlers/health"
+	"syn/internal/discord/handlers/honeypot"
+	"syn/internal/discord/handlers/id_verify"
+	"syn/internal/discord/handlers/legal"
+	"syn/internal/discord/handlers/member"
+	"syn/internal/discord/handlers/quote"
+	"syn/internal/discord/handlers/reaction_role"
+	"syn/internal/discord/handlers/safeword"
+	"syn/internal/discord/handlers/spoiler_ttl"
+	"syn/internal/discord/handlers/template"
+	"syn/internal/discord/handlers/temp_voice"
+	"syn/internal/discord/handlers/ticket"
+	"syn/internal/discord/handlers/verify"
+	versionhandler "syn/internal/discord/handlers/version"
 	"syn/internal/discord/queue"
 	"syn/internal/discord/syncutil"
 	"syn/internal/logging"
@@ -114,7 +129,7 @@ func main() {
 	cmdQueue := queue.NewCommandQueue(1024, workerCount, logger)
 
 	verifySvc := service.NewVerificationService(verifyRepo, auditRepo, cfg.IDVerifyReviewerRoleIDs(), logger)
-	verifyHandler := handlers.NewVerifyHandler(verifySvc, cfg.VerifiedRoleID, cfg.UnverifiedRoleID, lockMgr, logger)
+	verifyHandler := verify.NewVerifyHandler(verifySvc, cfg.VerifiedRoleID, cfg.UnverifiedRoleID, lockMgr, logger)
 
 	assetStore, err := storage.NewLocalAssetStore(cfg.AssetsDir)
 	if err != nil {
@@ -125,7 +140,7 @@ func main() {
 	rrRepo := postgres.NewReactionRoleRepo(dbPool)
 	rrSvc := service.NewReactionRoleService(rrRepo, verifyRepo, auditRepo, assetStore, cfg.TicketStaffRoleIDs(), cfg.VerifiedRoleID, logger)
 	rrSvc.AddProtectedRoles(cfg.IDVerifiedRoleID, cfg.UnverifiedRoleID, cfg.SpammerRoleID)
-	rrHandler := handlers.NewReactionRoleHandler(rrSvc, logger)
+	rrHandler := reaction_role.NewReactionRoleHandler(rrSvc, logger)
 	rrHandler.SetLockManager(lockMgr)
 	rrHandler.SetDMRoles(cfg.JoinAskToDMRoleID, cfg.AskToDMRoleID, cfg.DMsOpenRoleID, cfg.DMsClosedRoleID)
 
@@ -133,21 +148,21 @@ func main() {
 	resCache := cache.NewResourceCache(logger)
 
 	// Automatic Member Join Handler for granting unverified role and Join "Ask To DM" role
-	memberHandler := handlers.NewMemberJoinHandler(cfg.GuildID, cfg.UnverifiedRoleID, logger)
+	memberHandler := member.NewMemberJoinHandler(cfg.GuildID, cfg.UnverifiedRoleID, logger)
 	memberHandler.SetJoinAskToDMRole(cfg.JoinAskToDMRoleID)
 	memberHandler.SetLockManager(lockMgr)
 	memberHandler.SetWelcome(cfg.WelcomeChannelID, cfg.RolesChannelID, resCache)
 
 	// Safeword / RED Alert Handler
-	safewordHandler := handlers.NewSafewordHandler(cfg, auditRepo, logger)
+	safewordHandler := safeword.NewSafewordHandler(cfg, auditRepo, logger)
 
 	// Support & Verification Ticket System (strictly gated to Server Staff — excludes Server Helpers & ID Checkers)
 	ticketRepo := postgres.NewTicketRepo(dbPool)
 	ticketSvc := service.NewTicketService(ticketRepo, cfg.TicketStaffRoleIDs(), logger)
-	ticketHandler := handlers.NewTicketHandler(ticketSvc, cfg, resCache, logger)
+	ticketHandler := ticket.NewTicketHandler(ticketSvc, cfg, resCache, logger)
 
 	// Health and Infrastructure Diagnostics Handler (Public nominal, Staff deep diagnostics)
-	healthHandler := handlers.NewHealthHandler(cfg.TicketStaffRoleIDs(), dbPool, cmdQueue, lockMgr)
+	healthHandler := health.NewHealthHandler(cfg.TicketStaffRoleIDs(), dbPool, cmdQueue, lockMgr)
 
 	// System Resource Telemetry Cache & Periodic JSONL Metrics Flusher (for graphing & monitoring)
 	telemetryMonitor, err := telemetry.NewMonitor(
@@ -169,7 +184,7 @@ func main() {
 	}
 
 	// Bot Versioning and GitHub Source Tracking Handler
-	versionHandler := handlers.NewVersionHandler(handlers.WithVersionConfig(cfg, logger))
+	versionHandler := versionhandler.NewVersionHandler(versionhandler.WithVersionConfig(cfg, logger))
 
 	// Automated Word Filter and Moderation Warnings
 	warningRepo := postgres.NewWarningRepo(dbPool)
@@ -177,46 +192,46 @@ func main() {
 	if err := filterSvc.LoadAll(cfg.FiltersDir); err != nil {
 		logger.Warn("filter service initial load completed with warning", "error", err, "dir", cfg.FiltersDir)
 	}
-	filterHandler := handlers.NewFilterHandler(filterSvc, ticketSvc, cfg, resCache, logger)
+	filterHandler := filter.NewFilterHandler(filterSvc, ticketSvc, cfg, resCache, logger)
 
 	// Flash and Dash Ephemeral Photo Channels (30-minute default timer)
 	flashRepo := postgres.NewFlashRepo(dbPool)
 	flashSvc := service.NewFlashDashService(flashRepo, cfg.TicketStaffRoleIDs(), logger)
-	flashHandler := handlers.NewFlashHandler(flashSvc, cfg, logger)
+	flashHandler := flash.NewFlashHandler(flashSvc, cfg, logger)
 
 	// User-Configured Spoilered Photo TTL Auto-Deletion (30m to 14d, available to all members)
 	spoilerTTLRepo := postgres.NewSpoilerTTLRepo(dbPool)
 	spoilerTTLSvc := service.NewSpoilerTTLService(spoilerTTLRepo, flashSvc, logger)
-	spoilerTTLHandler := handlers.NewSpoilerTTLHandler(spoilerTTLSvc, cfg, logger)
+	spoilerTTLHandler := spoiler_ttl.NewSpoilerTTLHandler(spoilerTTLSvc, cfg, logger)
 	flashHandler.SetSpoilerTTLService(spoilerTTLSvc)
 
 	// Legal and Privacy Command Handlers
-	legalHandler := handlers.NewLegalHandler(cfg)
+	legalHandler := legal.NewLegalHandler(cfg)
 
 	// Dedicated 18+ ID Verification Flow (accessible to Server Staff, Server Helpers & ID Checkers)
 	idVerifyRepo := postgres.NewIDVerificationRepo(dbPool)
 	idVerifySvc := service.NewIDVerificationService(idVerifyRepo, verifyRepo, auditRepo, cfg.IDVerifyReviewerRoleIDs(), logger)
-	idVerifyHandler := handlers.NewIDVerifyHandler(idVerifySvc, cfg, resCache, lockMgr, logger)
+	idVerifyHandler := id_verify.NewIDVerifyHandler(idVerifySvc, cfg, resCache, lockMgr, logger)
 
 	// Administrator-Only Server Template Export & Development Server Apply Suite
 	templateSvc := service.NewServerTemplateService(logger)
-	templateHandler := handlers.NewTemplateHandler(templateSvc, cfg, resCache, logger)
+	templateHandler := template.NewTemplateHandler(templateSvc, cfg, resCache, logger)
 
 	// Honeypot Spam-Trap Channel & 3-Day Spammer Quarantine System
 	honeypotRepo := postgres.NewHoneypotRepo(dbPool)
 	honeypotSvc := service.NewHoneypotService(honeypotRepo, auditRepo, logger)
-	honeypotHandler := handlers.NewHoneypotHandler(honeypotSvc, cfg, resCache, lockMgr, logger)
+	honeypotHandler := honeypot.NewHoneypotHandler(honeypotSvc, cfg, resCache, lockMgr, logger)
 	memberHandler.SetHoneypotService(honeypotSvc)
 
 	// Quote Hall of Fame Feature for Questionable Quotes
 	quoteRepo := postgres.NewQuoteRepo(dbPool)
 	quoteSvc := service.NewQuoteService(quoteRepo, auditRepo, logger)
-	quoteHandler := handlers.NewQuoteHandler(quoteSvc, cfg, resCache, logger)
+	quoteHandler := quote.NewQuoteHandler(quoteSvc, cfg, resCache, logger)
 
 	// Level 2+ Temporary & Private Voice Channels (owner-managed, auto-deleted when empty)
 	tempVoiceRepo := postgres.NewTempVoiceRepo(dbPool)
 	tempVoiceSvc := service.NewTempVoiceService(tempVoiceRepo, cfg.LevelRoleIDs, logger)
-	tempVoiceHandler := handlers.NewTempVoiceHandler(tempVoiceSvc, cfg, lockMgr, logger)
+	tempVoiceHandler := temp_voice.NewTempVoiceHandler(tempVoiceSvc, cfg, lockMgr, logger)
 
 	// Public Web Server for Terms, Privacy Policy, Health, and Time-Series Metrics
 	webServer := web.NewServer(cfg.WebPort, logger)
