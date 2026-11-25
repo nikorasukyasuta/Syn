@@ -13,6 +13,7 @@ import (
 	"syn/internal/config"
 	"syn/internal/discord/cache"
 	"syn/internal/discord/handlers/common"
+	"syn/internal/discord/handlers/verify"
 	"syn/internal/discord/syncutil"
 	"syn/internal/domain"
 	"syn/internal/service"
@@ -23,11 +24,38 @@ import (
 //   - Staff-gated slash commands (/id-verify panel, approve, deny, revoke, status)
 //   - Staff-gated review buttons ("btn_id_verify_approve:<uid>", "btn_id_verify_deny:<uid>")
 type IDVerifyHandler struct {
-	svc     *service.IDVerificationService
-	cfg     *config.Config
-	cache   *cache.ResourceCache
-	lockMgr *syncutil.UserLockManager
-	logger  *slog.Logger
+	svc           *service.IDVerificationService
+	pointsSvc     *service.PointsService
+	verifyHandler *verify.VerifyHandler
+	cfg           *config.Config
+	cache         *cache.ResourceCache
+	lockMgr       *syncutil.UserLockManager
+	logger        *slog.Logger
+}
+
+// SetPointsService attaches the PointsService so that approving or revoking 18+ ID verification
+// immediately synchronizes the member's Level 2+ Discord roles.
+func (h *IDVerifyHandler) SetPointsService(svc *service.PointsService) {
+	h.pointsSvc = svc
+}
+
+// SetVerifyHandler attaches the VerifyHandler so that pressing the Approve button in an
+// 18+ ID verification ticket runs the exact /verify-member workflow (role transition,
+// level role sync, and #general welcome message).
+func (h *IDVerifyHandler) SetVerifyHandler(vh *verify.VerifyHandler) {
+	h.verifyHandler = vh
+}
+
+func (h *IDVerifyHandler) syncMemberPointsRoles(ctx context.Context, s *discordgo.Session, guildID, userID string) {
+	if h.pointsSvc == nil || guildID == "" || userID == "" {
+		return
+	}
+	h.pointsSvc.SetDiscord(s)
+	highest := domain.LevelCurious
+	if mp, err := h.pointsSvc.GetMemberPoints(ctx, guildID, userID); err == nil && mp != nil && mp.HighestLevel > highest {
+		highest = mp.HighestLevel
+	}
+	h.pointsSvc.SyncMemberLevelRoles(guildID, userID, highest)
 }
 
 // NewIDVerifyHandler constructs a new IDVerifyHandler and ensures all configured
@@ -265,6 +293,28 @@ func (h *IDVerifyHandler) handleCommandRevoke(
 		targetUserID = activeReq.UserID
 	}
 
+	h.executeRevoke(s, i, targetUserID, reason)
+}
+
+func (h *IDVerifyHandler) executeRevoke(
+	s *discordgo.Session,
+	i *discordgo.InteractionCreate,
+	targetUserID, reason string,
+) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	guildID := i.GuildID
+	if guildID == "" && h.cfg != nil {
+		guildID = h.cfg.GuildID
+	}
+
+	if targetUserID == "" && i.ChannelID != "" {
+		if req, err := h.svc.GetRequestByChannel(ctx, guildID, i.ChannelID); err == nil && req != nil {
+			targetUserID = req.UserID
+		}
+	}
+
 	if targetUserID == "" {
 		h.respondEphemeral(s, i, "❌ Please specify a valid `member` to revoke.")
 		return
@@ -273,14 +323,6 @@ func (h *IDVerifyHandler) handleCommandRevoke(
 	if h.lockMgr != nil {
 		unlock := h.lockMgr.Lock(targetUserID)
 		defer unlock()
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-
-	guildID := i.GuildID
-	if guildID == "" {
-		guildID = h.cfg.GuildID
 	}
 
 	_, err := h.svc.Revoke(ctx, guildID, i.Member.User.ID, i.Member.Roles, targetUserID, reason)
@@ -298,6 +340,9 @@ func (h *IDVerifyHandler) handleCommandRevoke(
 	if idRoleID != "" {
 		_ = s.GuildMemberRoleRemove(guildID, targetUserID, idRoleID)
 	}
+
+	// Sync community level roles (removes Level 2+ Discord roles until member is 18+ ID verified again)
+	h.syncMemberPointsRoles(ctx, s, guildID, targetUserID)
 	// Restore Unverified role only if the member does not hold the standard Verified role
 	if h.cfg.UnverifiedRoleID != "" {
 		hasStandardVerified := false
@@ -332,17 +377,31 @@ func (h *IDVerifyHandler) handleCommandStatus(
 		targetUserID = activeReq.UserID
 	}
 
-	if targetUserID == "" {
-		h.respondEphemeral(s, i, "❌ Please specify a `member` to inspect.")
-		return
-	}
+	h.executeStatus(s, i, targetUserID)
+}
 
+func (h *IDVerifyHandler) executeStatus(
+	s *discordgo.Session,
+	i *discordgo.InteractionCreate,
+	targetUserID string,
+) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	guildID := i.GuildID
-	if guildID == "" {
+	if guildID == "" && h.cfg != nil {
 		guildID = h.cfg.GuildID
+	}
+
+	if targetUserID == "" && i.ChannelID != "" {
+		if req, err := h.svc.GetRequestByChannel(ctx, guildID, i.ChannelID); err == nil && req != nil {
+			targetUserID = req.UserID
+		}
+	}
+
+	if targetUserID == "" {
+		h.respondEphemeral(s, i, "❌ Please specify a `member` to inspect.")
+		return
 	}
 
 	ver, pendingReq, err := h.svc.GetStatus(ctx, guildID, i.Member.User.ID, i.Member.Roles, targetUserID)
@@ -435,6 +494,26 @@ func (h *IDVerifyHandler) HandleComponentInteraction(s *discordgo.Session, i *di
 		}
 		targetUserID := strings.TrimPrefix(customID, "btn_id_verify_deny:")
 		h.promptDenyModal(s, i, targetUserID)
+		return true
+	}
+
+	if strings.HasPrefix(customID, "btn_id_verify_status:") {
+		if i.Member == nil || !h.isAuthorizedReviewer(s, i.GuildID, i.Member.Roles) {
+			h.respondEphemeral(s, i, "❌ Insufficient permissions: Only Server Staff, Server Helpers, and ID Reviewers can inspect ID verification status.")
+			return true
+		}
+		targetUserID := strings.TrimPrefix(customID, "btn_id_verify_status:")
+		h.executeStatus(s, i, targetUserID)
+		return true
+	}
+
+	if strings.HasPrefix(customID, "btn_id_verify_revoke:") {
+		if i.Member == nil || !h.isAuthorizedReviewer(s, i.GuildID, i.Member.Roles) {
+			h.respondEphemeral(s, i, "❌ Insufficient permissions: Only Server Staff, Server Helpers, and ID Reviewers can revoke ID verifications.")
+			return true
+		}
+		targetUserID := strings.TrimPrefix(customID, "btn_id_verify_revoke:")
+		h.executeRevoke(s, i, targetUserID, "Revoked via ID verification review panel")
 		return true
 	}
 

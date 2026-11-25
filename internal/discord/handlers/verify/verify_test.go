@@ -6,10 +6,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
 
+	"syn/internal/discord/cache"
 	"syn/internal/discord/handlers/common"
 	"syn/internal/discord/handlers/verify"
 	"syn/internal/discord/syncutil"
@@ -282,5 +285,56 @@ func TestVerifyHandler_HandleVerifyCommand_WithUserLock(t *testing.T) {
 
 	if count := lockMgr.ActiveLocksCount(); count != 0 {
 		t.Errorf("expected 0 active locks after execution, got %d", count)
+	}
+}
+
+func TestVerifyHandler_PostsGeneralWelcomeWithRolesAndAboutMeLinks(t *testing.T) {
+	t.Parallel()
+
+	silentLogger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	vRepo := &mockVerificationRepo{}
+	vSvc := service.NewVerificationService(vRepo, nil, []string{"role_staff"}, silentLogger)
+	resCache := cache.NewResourceCache(silentLogger)
+	resCache.SetChannel("ch_general", "💬・general")
+	resCache.SetChannel("ch_more_kink_roles", "🎭・more-kink-roles")
+	resCache.SetChannel("ch_about_me", "📖・about-me")
+
+	h := verify.NewVerifyHandler(vSvc, "role_id_verified", "role_unverified", nil, silentLogger)
+	h.SetWelcomeConfig(resCache, "")
+
+	var mu sync.Mutex
+	var generalPayloads []string
+
+	session, _ := discordgo.New("Bot mock-token")
+	session.Client.Transport = common.MockRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPost && strings.Contains(req.URL.Path, "/channels/ch_general/messages") {
+			b, _ := io.ReadAll(req.Body)
+			mu.Lock()
+			generalPayloads = append(generalPayloads, string(b))
+			mu.Unlock()
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"id":"msg_1"}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+
+	_, err := h.VerifyMemberCore(context.Background(), session, "guild_1", "staff_1", []string{"role_staff"}, "user_new_123")
+	if err != nil {
+		t.Fatalf("unexpected VerifyMemberCore error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(generalPayloads) != 1 {
+		t.Fatalf("expected 1 welcome message posted in #general, got %d", len(generalPayloads))
+	}
+	payload := generalPayloads[0]
+	if !strings.Contains(payload, "ch_more_kink_roles") {
+		t.Errorf("expected welcome payload to point to ch_more_kink_roles, got %s", payload)
+	}
+	if !strings.Contains(payload, "ch_about_me") {
+		t.Errorf("expected welcome payload to point to ch_about_me, got %s", payload)
 	}
 }

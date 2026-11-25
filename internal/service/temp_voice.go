@@ -23,7 +23,7 @@ type TempVoiceService struct {
 	bans     map[string]struct{}
 }
 
-// NewTempVoiceService constructs a TempVoiceService; levelRoleIDs are the Level 2+ roles that unlock creation.
+// NewTempVoiceService constructs a TempVoiceService; levelRoleIDs are the Level 4 (Inner Circle) roles that unlock creation.
 func NewTempVoiceService(repo domain.TempVoiceRepository, levelRoleIDs []string, logger *slog.Logger) *TempVoiceService {
 	if logger == nil {
 		logger = slog.Default()
@@ -43,13 +43,31 @@ func NewTempVoiceService(repo domain.TempVoiceRepository, levelRoleIDs []string,
 	}
 }
 
-// LevelGateConfigured reports whether any Level 2+ role is configured.
+// AddLevelRoleIDs registers additional role IDs (such as a dynamically resolved Level 4 role) that unlock temporary voice channels.
+func (s *TempVoiceService) AddLevelRoleIDs(roleIDs ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.levelRoleIDs == nil {
+		s.levelRoleIDs = make(map[string]struct{})
+	}
+	for _, id := range roleIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			s.levelRoleIDs[trimmed] = struct{}{}
+		}
+	}
+}
+
+// LevelGateConfigured reports whether any Level 4 (or configured level gate) role is configured.
 func (s *TempVoiceService) LevelGateConfigured() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return len(s.levelRoleIDs) > 0
 }
 
-// HasLevelAccess reports whether the given roles include a Level 2+ role.
+// HasLevelAccess reports whether the given roles include a Level 4 (or configured level gate) role.
 func (s *TempVoiceService) HasLevelAccess(roleIDs []string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	for _, id := range roleIDs {
 		if _, ok := s.levelRoleIDs[id]; ok {
 			return true

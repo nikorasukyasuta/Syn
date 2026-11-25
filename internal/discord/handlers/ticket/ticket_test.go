@@ -15,6 +15,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 
 	"syn/internal/config"
+	"syn/internal/discord/handlers/common"
 	"syn/internal/domain"
 	"syn/internal/service"
 )
@@ -457,6 +458,227 @@ func TestTicketHandler_EnsureTicketHubAndInPlaceUpdate(t *testing.T) {
 	}
 	if len(rt.editedMessages) != 1 || rt.editedMessages[0] != "msg_post_1" {
 		t.Fatalf("expected msg_post_1 to be edited in-place, got %v", rt.editedMessages)
+	}
+}
+
+func TestTicketHandler_OwnerPrivateThreadLifecycle(t *testing.T) {
+	t.Parallel()
+
+	cmd := OwnerThreadCommandDefinition()
+	if cmd.Name != "owner-thread" {
+		t.Fatalf("expected command name 'owner-thread', got %s", cmd.Name)
+	}
+
+	silentLogger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	cfg := &config.Config{
+		GuildID:             "guild_100",
+		TicketCategoryID:    "cat_tickets_1",
+		TicketLogChannelID:  "ch_ticket_logs",
+		StaffRoleIDs:        []string{"role_staff_mod"},
+		ServerHelperRoleIDs: []string{"role_helper"},
+		IDCheckerRoleIDs:    []string{"role_id_checker"},
+		UnverifiedRoleID:    "role_unverified",
+		VerifiedRoleID:      "role_verified",
+	}
+	repo := newMockTicketHubPanelRepo()
+	svc := service.NewTicketService(repo, cfg.StaffRoleIDs, silentLogger)
+	handler := NewTicketHandler(svc, cfg, nil, silentLogger)
+
+	var mu sync.Mutex
+	var createdPayload string
+	var logMessages int
+
+	session, _ := discordgo.New("Bot test_token")
+	session.State.User = &discordgo.User{ID: "bot_1"}
+	session.Client = &http.Client{
+		Transport: common.MockRoundTripper(func(req *http.Request) (*http.Response, error) {
+			path := req.URL.Path
+			method := req.Method
+			if method == http.MethodPost && strings.HasSuffix(path, "/guilds/guild_100/channels") {
+				b, _ := io.ReadAll(req.Body)
+				mu.Lock()
+				createdPayload = string(b)
+				mu.Unlock()
+				return jsonHTTPResponse(`{"id":"ch_owner_thread_1","name":"owner-thread-dispute","type":0,"topic":"Owner Private Thread"}`), nil
+			}
+			if method == http.MethodGet && strings.Contains(path, "/channels/ch_owner_thread_1") {
+				return jsonHTTPResponse(`{"id":"ch_owner_thread_1","name":"owner-thread-dispute","type":0,"topic":"Owner Private Thread"}`), nil
+			}
+			if method == http.MethodPost && strings.Contains(path, "/channels/ch_ticket_logs/messages") {
+				mu.Lock()
+				logMessages++
+				mu.Unlock()
+				return jsonHTTPResponse(`{"id":"msg_log_1"}`), nil
+			}
+			return jsonHTTPResponse(`{"id":"msg_1"}`), nil
+		}),
+	}
+
+	// 1. Non-owner staff member attempting /owner-thread create -> rejected
+	nonOwnerInt := &discordgo.InteractionCreate{
+		Interaction: &discordgo.Interaction{
+			ID:        "int_non_owner",
+			GuildID:   "guild_100",
+			ChannelID: "ch_ticket_1",
+			Type:      discordgo.InteractionApplicationCommand,
+			Member: &discordgo.Member{
+				User:        &discordgo.User{ID: "mod_1", Username: "RegularMod"},
+				Roles:       []string{"role_staff_mod"},
+				Permissions: 0,
+			},
+			Data: discordgo.ApplicationCommandInteractionData{
+				Name: "owner-thread",
+				Options: []*discordgo.ApplicationCommandInteractionDataOption{
+					{
+						Name: "create",
+						Type: discordgo.ApplicationCommandOptionSubCommand,
+					},
+				},
+			},
+		},
+	}
+	handler.HandleOwnerThreadCommand(session, nonOwnerInt)
+
+	mu.Lock()
+	if createdPayload != "" {
+		mu.Unlock()
+		t.Fatal("expected non-owner to be blocked from creating an owner private thread")
+	}
+	mu.Unlock()
+
+	// 2. Server Owner runs /owner-thread create with user_a and user_b
+	ownerCreateInt := &discordgo.InteractionCreate{
+		Interaction: &discordgo.Interaction{
+			ID:        "int_owner_create",
+			GuildID:   "guild_100",
+			ChannelID: "ch_ticket_1",
+			Type:      discordgo.InteractionApplicationCommand,
+			Member: &discordgo.Member{
+				User:        &discordgo.User{ID: "owner_1", Username: "ServerOwner"},
+				Roles:       []string{"role_owner"},
+				Permissions: discordgo.PermissionAdministrator,
+			},
+			Data: discordgo.ApplicationCommandInteractionData{
+				Name: "owner-thread",
+				Options: []*discordgo.ApplicationCommandInteractionDataOption{
+					{
+						Name: "create",
+						Type: discordgo.ApplicationCommandOptionSubCommand,
+						Options: []*discordgo.ApplicationCommandInteractionDataOption{
+							{
+								Name:  "user",
+								Type:  discordgo.ApplicationCommandOptionUser,
+								Value: "user_a",
+							},
+							{
+								Name:  "user2",
+								Type:  discordgo.ApplicationCommandOptionUser,
+								Value: "user_b",
+							},
+							{
+								Name:  "topic",
+								Type:  discordgo.ApplicationCommandOptionString,
+								Value: "Sorting ticket issue",
+							},
+						},
+					},
+				},
+				Resolved: &discordgo.ApplicationCommandInteractionDataResolved{
+					Users: map[string]*discordgo.User{
+						"user_a": {ID: "user_a", Username: "Alice"},
+						"user_b": {ID: "user_b", Username: "Bob"},
+					},
+				},
+			},
+		},
+	}
+	handler.HandleOwnerThreadCommand(session, ownerCreateInt)
+
+	mu.Lock()
+	payload := createdPayload
+	mu.Unlock()
+	if payload == "" {
+		t.Fatal("expected Server Owner to create private owner thread")
+	}
+	// Verify both added users and owner are in permission overwrites, and regular staff/helper roles are denied
+	for _, expectedID := range []string{"owner_1", "user_a", "user_b", "role_staff_mod", "role_helper", "role_id_checker"} {
+		if !strings.Contains(payload, expectedID) {
+			t.Errorf("expected overwrite for %q in created channel payload, got %s", expectedID, payload)
+		}
+	}
+
+	// 3. Server Owner adds user_c, removes user_b, and closes the thread
+	for _, sub := range []string{"add", "remove"} {
+		actInt := &discordgo.InteractionCreate{
+			Interaction: &discordgo.Interaction{
+				ID:        "int_owner_" + sub,
+				GuildID:   "guild_100",
+				ChannelID: "ch_owner_thread_1",
+				Type:      discordgo.InteractionApplicationCommand,
+				Member: &discordgo.Member{
+					User:        &discordgo.User{ID: "owner_1", Username: "ServerOwner"},
+					Permissions: discordgo.PermissionAdministrator,
+				},
+				Data: discordgo.ApplicationCommandInteractionData{
+					Name: "owner-thread",
+					Options: []*discordgo.ApplicationCommandInteractionDataOption{
+						{
+							Name: sub,
+							Type: discordgo.ApplicationCommandOptionSubCommand,
+							Options: []*discordgo.ApplicationCommandInteractionDataOption{
+								{
+									Name:  "user",
+									Type:  discordgo.ApplicationCommandOptionUser,
+									Value: "user_c",
+								},
+							},
+						},
+					},
+					Resolved: &discordgo.ApplicationCommandInteractionDataResolved{
+						Users: map[string]*discordgo.User{
+							"user_c": {ID: "user_c", Username: "Charlie"},
+						},
+					},
+				},
+			},
+		}
+		handler.HandleOwnerThreadCommand(session, actInt)
+	}
+
+	closeInt := &discordgo.InteractionCreate{
+		Interaction: &discordgo.Interaction{
+			ID:        "int_owner_close",
+			GuildID:   "guild_100",
+			ChannelID: "ch_owner_thread_1",
+			Type:      discordgo.InteractionApplicationCommand,
+			Member: &discordgo.Member{
+				User:        &discordgo.User{ID: "owner_1", Username: "ServerOwner"},
+				Permissions: discordgo.PermissionAdministrator,
+			},
+			Data: discordgo.ApplicationCommandInteractionData{
+				Name: "owner-thread",
+				Options: []*discordgo.ApplicationCommandInteractionDataOption{
+					{
+						Name: "close",
+						Type: discordgo.ApplicationCommandOptionSubCommand,
+						Options: []*discordgo.ApplicationCommandInteractionDataOption{
+							{
+								Name:  "resolution",
+								Type:  discordgo.ApplicationCommandOptionString,
+								Value: "Sorted out between parties",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	handler.HandleOwnerThreadCommand(session, closeInt)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if logMessages < 3 {
+		t.Errorf("expected at least 3 audit log embeds sent to ticket log channel (create, add/remove, close), got %d", logMessages)
 	}
 }
 

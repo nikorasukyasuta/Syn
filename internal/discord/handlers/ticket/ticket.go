@@ -358,6 +358,7 @@ func (h *TicketHandler) handleCommandUpdatePost(
 // HandleComponentInteraction processes button clicks:
 //   - "btn_ticket_create:<type>"
 //   - "btn_ticket_close"
+//   - "btn_owner_thread_close"
 func (h *TicketHandler) HandleComponentInteraction(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	customID := i.MessageComponentData().CustomID
 
@@ -374,6 +375,11 @@ func (h *TicketHandler) HandleComponentInteraction(s *discordgo.Session, i *disc
 
 	if customID == "btn_ticket_close" {
 		h.promptCloseModal(s, i)
+		return
+	}
+
+	if customID == ownerThreadCloseButtonID {
+		h.promptOwnerThreadCloseModal(s, i)
 		return
 	}
 }
@@ -427,6 +433,21 @@ func (h *TicketHandler) HandleModalSubmit(s *discordgo.Session, i *discordgo.Int
 		}
 
 		h.respondEphemeral(s, i, fmt.Sprintf("✅ Updated **%s** in <#%s> in-place without changing its position!", post.Title, post.ChannelID))
+		return
+	}
+
+	if data.CustomID == ownerThreadCloseModalID {
+		guildID := i.GuildID
+		if guildID == "" && h.cfg != nil {
+			guildID = h.cfg.GuildID
+		}
+		if i.Member == nil || i.Member.User == nil || !h.isServerOwner(s, guildID, i.Member) {
+			h.respondEphemeral(s, i, "⛔ Access Denied: Only **Server Owners** can close a private owner thread.")
+			return
+		}
+		inputs := extractModalInputs(data.Components)
+		resolution := strings.TrimSpace(inputs["resolution_summary"])
+		h.executeOwnerThreadClose(s, i, guildID, i.ChannelID, i.Member.User.ID, resolution, true)
 		return
 	}
 

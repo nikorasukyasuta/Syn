@@ -17,6 +17,7 @@ import (
 	"syn/internal/discord/handlers/id_verify"
 	"syn/internal/discord/handlers/legal"
 	"syn/internal/discord/handlers/member"
+	"syn/internal/discord/handlers/points"
 	"syn/internal/discord/handlers/quote"
 	"syn/internal/discord/handlers/reaction_role"
 	"syn/internal/discord/handlers/safeword"
@@ -52,6 +53,7 @@ type Bot struct {
 	spoilerTTLHandler *spoiler_ttl.SpoilerTTLHandler
 	honeypotHandler   *honeypot.HoneypotHandler
 	quoteHandler      *quote.QuoteHandler
+	pointsHandler     *points.PointsHandler
 	tempVoiceHandler  *temp_voice.TempVoiceHandler
 	cmdQueue          *queue.CommandQueue
 	lockMgr           *syncutil.UserLockManager
@@ -157,11 +159,15 @@ func NewBot(
 		session.AddHandler(safewordHandler.HandleReactionAdd)
 	}
 
-	// 5. Register /ticket (All Users for open/close; Staff for panel)
+	// 5. Register /ticket (All Users for open/close; Staff for panel) and /owner-thread (Server Owners Only)
 	if ticketHandler != nil {
 		b.RegisterCommand(
 			ticket.TicketCommandDefinition(),
 			b.wrapHandler(ticketHandler.HandleTicketCommand, false, false),
+		)
+		b.RegisterCommand(
+			ticket.OwnerThreadCommandDefinition(),
+			b.wrapHandler(ticketHandler.HandleOwnerThreadCommand, false, false),
 		)
 	}
 
@@ -195,6 +201,10 @@ func NewBot(
 		b.RegisterCommand(
 			filter.WarningsCommandDefinition(),
 			b.wrapHandler(filterHandler.HandleWarningsCommand, true, false),
+		)
+		b.RegisterCommand(
+			filter.WarnCommandDefinition(),
+			b.wrapHandler(filterHandler.HandleWarnCommand, true, false),
 		)
 		session.AddHandler(filterHandler.HandleMessageCreate)
 	}
@@ -317,8 +327,30 @@ func (b *Bot) SetQuoteHandler(h *quote.QuoteHandler) {
 	}
 }
 
+// SetPointsHandler registers the Kink Utopia Community Points & Level System commands
+// (/points for all members, /points-staff and /nsfw-channel strictly for Server Staff),
+// the automatic daily check-in message listener, and the guide message button interactions.
+func (b *Bot) SetPointsHandler(h *points.PointsHandler) {
+	b.pointsHandler = h
+	if h != nil {
+		b.RegisterCommand(
+			points.PointsCommandDefinition(),
+			b.wrapHandler(h.HandlePointsCommand, false, false),
+		)
+		b.RegisterCommand(
+			points.PointsStaffCommandDefinition(),
+			b.wrapHandler(h.HandlePointsStaffCommand, true, false),
+		)
+		b.RegisterCommand(
+			points.NSFWChannelCommandDefinition(),
+			b.wrapHandler(h.HandleNSFWChannelCommand, true, false),
+		)
+		b.session.AddHandler(h.HandleMessageCreate)
+	}
+}
+
 // SetTempVoiceHandler registers the /vc command and the voice state listener that powers
-// Level 2+ temporary/private voice channels.
+// Level 4 (The Inner Circle) temporary/private lockable voice channels.
 func (b *Bot) SetTempVoiceHandler(h *temp_voice.TempVoiceHandler) {
 	b.tempVoiceHandler = h
 	if h != nil {
@@ -654,6 +686,10 @@ func (b *Bot) handleInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 		}
 
 		if b.tempVoiceHandler != nil && b.tempVoiceHandler.HandleComponentInteraction(s, i) {
+			break
+		}
+
+		if b.pointsHandler != nil && b.pointsHandler.HandleComponentInteraction(s, i) {
 			break
 		}
 

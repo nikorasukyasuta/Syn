@@ -13,8 +13,10 @@ import (
 	"github.com/bwmarrin/discordgo"
 
 	"syn/internal/config"
+	"syn/internal/discord/cache"
 	"syn/internal/discord/handlers/common"
 	"syn/internal/discord/handlers/id_verify"
+	"syn/internal/discord/handlers/verify"
 	"syn/internal/discord/syncutil"
 	"syn/internal/domain"
 	"syn/internal/service"
@@ -432,6 +434,109 @@ func TestIDVerifyHandler_FullFlowAndStaffGate(t *testing.T) {
 	h.HandleComponentInteraction(session, alreadyIDVerifiedClick)
 	if newReq, _ := idRepo.GetPendingRequestByUser(context.Background(), "guild_1", "applicant_idv"); newReq == nil {
 		t.Fatal("expected already-verified member to be allowed to open a verification ticket, got nil")
+	}
+}
+
+func TestIDVerifyHandler_ApproveButtonRunsVerifyMemberAndPostsGeneralWelcome(t *testing.T) {
+	t.Parallel()
+
+	silentLogger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	idRepo := newMockIDVerifyRepoHandler()
+	vRepo := newMockVerifyRepoStateful()
+
+	cfg := &config.Config{
+		GuildID:             "guild_1",
+		IDVerifiedRoleID:    "role_id_verified",
+		UnverifiedRoleID:    "role_unverified",
+		StaffRoleIDs:        []string{"role_staff"},
+		ServerHelperRoleIDs: []string{"role_helper"},
+	}
+
+	resCache := cache.NewResourceCache(silentLogger)
+	resCache.SetChannel("ch_general", "general")
+	resCache.SetChannel("ch_more_kink_roles", "more-kink-roles")
+	resCache.SetChannel("ch_about_me", "about-me")
+
+	verifySvc := service.NewVerificationService(vRepo, nil, cfg.IDVerifyReviewerRoleIDs(), silentLogger)
+	verifyHandler := verify.NewVerifyHandler(verifySvc, cfg.IDVerifiedRoleID, cfg.UnverifiedRoleID, nil, silentLogger)
+	verifyHandler.SetWelcomeConfig(resCache, "")
+
+	idVerifySvc := service.NewIDVerificationService(idRepo, vRepo, nil, cfg.IDVerifyReviewerRoleIDs(), silentLogger)
+	h := id_verify.NewIDVerifyHandler(idVerifySvc, cfg, resCache, syncutil.NewUserLockManager(), silentLogger)
+	h.SetVerifyHandler(verifyHandler)
+
+	_, _ = idVerifySvc.CreateRequest(context.Background(), "guild_1", "ch_id_verify_btn", "applicant_btn")
+
+	var mu sync.Mutex
+	grantedRoles := make(map[string]bool)
+	removedRoles := make(map[string]bool)
+	var generalWelcomePosted string
+
+	s, _ := discordgo.New("Bot mock-token")
+	s.Client.Transport = common.MockRoundTripper(func(req *http.Request) (*http.Response, error) {
+		path := req.URL.Path
+		if req.Method == http.MethodPut && strings.Contains(path, "/members/applicant_btn/roles/") {
+			parts := strings.Split(path, "/roles/")
+			if len(parts) == 2 {
+				mu.Lock()
+				grantedRoles[parts[1]] = true
+				mu.Unlock()
+			}
+		}
+		if req.Method == http.MethodDelete && strings.Contains(path, "/members/applicant_btn/roles/") {
+			parts := strings.Split(path, "/roles/")
+			if len(parts) == 2 {
+				mu.Lock()
+				removedRoles[parts[1]] = true
+				mu.Unlock()
+			}
+		}
+		if req.Method == http.MethodPost && strings.Contains(path, "/channels/ch_general/messages") {
+			b, _ := io.ReadAll(req.Body)
+			mu.Lock()
+			generalWelcomePosted = string(b)
+			mu.Unlock()
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"id":"msg_ok"}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+
+	approveBtnClick := &discordgo.InteractionCreate{
+		Interaction: &discordgo.Interaction{
+			ID:        "int_btn_approve",
+			GuildID:   "guild_1",
+			ChannelID: "ch_id_verify_btn",
+			Type:      discordgo.InteractionMessageComponent,
+			Member: &discordgo.Member{
+				User:  &discordgo.User{ID: "helper_1"},
+				Roles: []string{"role_helper"},
+			},
+			Data: discordgo.MessageComponentInteractionData{
+				CustomID: "btn_id_verify_approve:applicant_btn",
+			},
+		},
+	}
+
+	if !h.HandleComponentInteraction(s, approveBtnClick) {
+		t.Fatal("expected btn_id_verify_approve to be handled")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !removedRoles["role_unverified"] {
+		t.Error("expected role_unverified to be removed via verify-member workflow")
+	}
+	if !grantedRoles["role_id_verified"] {
+		t.Error("expected role_id_verified to be granted via verify-member workflow")
+	}
+	if generalWelcomePosted == "" {
+		t.Fatal("expected welcome message to be posted in #general when Approve button is pressed")
+	}
+	if !strings.Contains(generalWelcomePosted, "ch_more_kink_roles") || !strings.Contains(generalWelcomePosted, "ch_about_me") {
+		t.Errorf("expected welcome message in #general to reference ch_more_kink_roles and ch_about_me, got %s", generalWelcomePosted)
 	}
 }
 

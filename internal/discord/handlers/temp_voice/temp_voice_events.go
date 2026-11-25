@@ -135,7 +135,7 @@ func (h *TempVoiceHandler) onJoinCreate(ctx context.Context, s *discordgo.Sessio
 			h.rejectCreate(s, v, "Your ability to create temporary voice channels has been removed by the Server Owners.")
 			return
 		case !h.svc.HasLevelAccess(member.Roles):
-			h.rejectCreate(s, v, "Creating your own temporary voice channel unlocks at **Level 2**. You can still use the normal server voice channels in the meantime.")
+			h.rejectCreate(s, v, "Creating and managing your own temporary lockable voice channel unlocks at **👑 Level 4 — The Inner Circle** (`600 points`). You can still use the community voice channels once you reach **🎙️ Level 2 — The Socialite**.")
 			return
 		}
 	}

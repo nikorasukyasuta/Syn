@@ -2,7 +2,10 @@ package member
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/bwmarrin/discordgo"
 
@@ -80,4 +83,220 @@ func (h *MemberJoinHandler) sendWelcome(s *discordgo.Session, user *discordgo.Us
 	if _, err := s.ChannelMessageSendComplex(dm.ID, &discordgo.MessageSend{Embeds: []*discordgo.MessageEmbed{dmEmbed}}); err != nil {
 		h.logger.Debug("could not send welcome DM (DMs may be closed)", "user_id", user.ID, "error", err)
 	}
+}
+
+// SendVerifiedWelcome posts the second welcome message in #general when a member completes
+// 18+ ID Verification, announcing to the community that they have verified and joined the server
+// and pointing them toward #more-kink-roles and #about-me.
+func (h *MemberJoinHandler) SendVerifiedWelcome(s *discordgo.Session, guildID, targetUserID string) {
+	if h == nil {
+		return
+	}
+	if strings.TrimSpace(guildID) == "" {
+		guildID = h.guildID
+	}
+	SendVerifiedGeneralWelcome(s, h.cache, guildID, targetUserID, h.rolesChannelID, h.logger)
+}
+
+// SendVerifiedGeneralWelcome posts the second (post-ID-verification) welcome announcement
+// in the server's #general text chat, announcing that the member has verified and joined the server
+// and directing them to #more-kink-roles and #about-me.
+func SendVerifiedGeneralWelcome(
+	s *discordgo.Session,
+	resCache *cache.ResourceCache,
+	guildID, targetUserID, fallbackRolesChannelID string,
+	logger *slog.Logger,
+) {
+	if s == nil || strings.TrimSpace(guildID) == "" || strings.TrimSpace(targetUserID) == "" {
+		return
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	generalChID := resolveTextChannelByNames(
+		s,
+		resCache,
+		guildID,
+		[]string{"general", "general-chat", "main-chat", "lounge", "chat"},
+		[]string{"general"},
+	)
+	if generalChID == "" {
+		logger.Debug("no general chat channel found for ID-verified welcome announcement", "guild_id", guildID, "user_id", targetUserID)
+		return
+	}
+
+	moreKinkRolesChID := resolveTextChannelByNames(
+		s,
+		resCache,
+		guildID,
+		[]string{"more-kink-roles", "more_kink_roles", "kink-roles", "more-roles"},
+		[]string{"more-kink-roles", "kink-roles"},
+	)
+	if moreKinkRolesChID == "" && strings.TrimSpace(fallbackRolesChannelID) != "" {
+		moreKinkRolesChID = strings.TrimSpace(fallbackRolesChannelID)
+	}
+	moreKinkRolesRef := "**#more-kink-roles**"
+	if moreKinkRolesChID != "" {
+		moreKinkRolesRef = "<#" + moreKinkRolesChID + ">"
+	}
+
+	aboutMeChID := resolveTextChannelByNames(
+		s,
+		resCache,
+		guildID,
+		[]string{"about-me", "about_me", "aboutme", "introductions", "intros"},
+		[]string{"about-me", "about_me"},
+	)
+	aboutMeRef := "**#about-me**"
+	if aboutMeChID != "" {
+		aboutMeRef = "<#" + aboutMeChID + ">"
+	}
+
+	embed := &discordgo.MessageEmbed{
+		Title: "🌙 Member Verified & Joined — Welcome to Kink Utopia!",
+		Description: fmt.Sprintf(
+			"🎉 **<@%s> has completed 18+ ID Verification and officially joined the server!**\n\n"+
+				"Everyone give them a warm welcome to **Kink Utopia**! 🌙\n\n"+
+				"✨ **Next Steps to Get Settled In:**\n"+
+				"• 🎭 Visit %s to pick up your additional kink & community roles.\n"+
+				"• 📖 Head over to %s to introduce yourself so the community can get to know you!\n\n"+
+				"*Make yourself at home, join the conversation, and enjoy exploring Utopia!*",
+			targetUserID,
+			moreKinkRolesRef,
+			aboutMeRef,
+		),
+		Color: 0x9B59B6,
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: "Kink Utopia • 18+ Verified Community Welcome",
+		},
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	}
+
+	_, err := s.ChannelMessageSendComplex(generalChID, &discordgo.MessageSend{
+		Content:         fmt.Sprintf("🎉 <@%s> has **Verified and Joined** the server! Welcome to **Kink Utopia**! 🌙", targetUserID),
+		Embeds:          []*discordgo.MessageEmbed{embed},
+		AllowedMentions: &discordgo.MessageAllowedMentions{Users: []string{targetUserID}},
+	})
+	if err != nil {
+		logger.Warn("failed to post ID-verified welcome announcement in general chat",
+			"guild_id", guildID,
+			"channel_id", generalChID,
+			"user_id", targetUserID,
+			"error", err,
+		)
+		return
+	}
+
+	logger.Info("posted ID-verified welcome announcement in general chat",
+		"guild_id", guildID,
+		"channel_id", generalChID,
+		"user_id", targetUserID,
+	)
+}
+
+func resolveTextChannelByNames(
+	s *discordgo.Session,
+	resCache *cache.ResourceCache,
+	guildID string,
+	exactCandidates []string,
+	substringCandidates []string,
+) string {
+	// 1. Prefer live guild channels filtered strictly to guild text channels so a Category
+	// or Voice channel named "General" is never mistaken for the #general text channel.
+	if s != nil && guildID != "" {
+		var channels []*discordgo.Channel
+		if s.State != nil {
+			if g, err := s.State.Guild(guildID); err == nil && g != nil && len(g.Channels) > 0 {
+				channels = g.Channels
+			}
+		}
+		if len(channels) == 0 {
+			if fetched, err := s.GuildChannels(guildID); err == nil && len(fetched) > 0 {
+				channels = fetched
+				if resCache != nil {
+					resCache.SyncChannels(fetched)
+				}
+			}
+		}
+		if len(channels) > 0 {
+			textMap := make(map[string]string, len(channels))
+			for _, ch := range channels {
+				if ch == nil || ch.Type != discordgo.ChannelTypeGuildText {
+					continue
+				}
+				textMap[ch.ID] = ch.Name
+			}
+			if id := matchChannelMap(textMap, exactCandidates, substringCandidates); id != "" {
+				return id
+			}
+		}
+	}
+
+	// 2. Fallback to resource cache (e.g. in unit tests or when guild channel list isn't populated)
+	if resCache != nil {
+		for _, cand := range exactCandidates {
+			if id, ok := resCache.GetChannelID(cand); ok && id != "" {
+				return id
+			}
+		}
+		if id := matchChannelMap(resCache.GetAllChannels(), exactCandidates, substringCandidates); id != "" {
+			return id
+		}
+	}
+
+	return ""
+}
+
+func matchChannelMap(
+	channelsByID map[string]string,
+	exactCandidates []string,
+	substringCandidates []string,
+) string {
+	if len(channelsByID) == 0 {
+		return ""
+	}
+
+	// Pass 1: Exact match after stripping decorative emoji/symbol prefixes
+	for _, cand := range exactCandidates {
+		normCand := stripChannelDecorations(cand)
+		for id, rawName := range channelsByID {
+			cleaned := stripChannelDecorations(rawName)
+			if cleaned == normCand {
+				return id
+			}
+		}
+	}
+
+	// Pass 2: Substring match (excluding ticket, verification, log, or honeypot channels)
+	for _, sub := range substringCandidates {
+		normSub := stripChannelDecorations(sub)
+		for id, rawName := range channelsByID {
+			cleaned := stripChannelDecorations(rawName)
+			if isExcludedSystemChannelName(cleaned) {
+				continue
+			}
+			if strings.Contains(cleaned, normSub) {
+				return id
+			}
+		}
+	}
+
+	return ""
+}
+
+func stripChannelDecorations(name string) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.TrimFunc(lower, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	})
+}
+
+func isExcludedSystemChannelName(cleaned string) bool {
+	for _, ex := range []string{"ticket", "verify", "verif", "log", "honeypot", "staff", "mod", "admin", "audit"} {
+		if strings.Contains(cleaned, ex) {
+			return true
+		}
+	}
+	return false
 }

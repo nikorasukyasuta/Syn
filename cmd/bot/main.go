@@ -20,17 +20,19 @@ import (
 	"syn/internal/discord/handlers/id_verify"
 	"syn/internal/discord/handlers/legal"
 	"syn/internal/discord/handlers/member"
+	"syn/internal/discord/handlers/points"
 	"syn/internal/discord/handlers/quote"
 	"syn/internal/discord/handlers/reaction_role"
 	"syn/internal/discord/handlers/safeword"
 	"syn/internal/discord/handlers/spoiler_ttl"
-	"syn/internal/discord/handlers/template"
 	"syn/internal/discord/handlers/temp_voice"
+	"syn/internal/discord/handlers/template"
 	"syn/internal/discord/handlers/ticket"
 	"syn/internal/discord/handlers/verify"
 	versionhandler "syn/internal/discord/handlers/version"
 	"syn/internal/discord/queue"
 	"syn/internal/discord/syncutil"
+	"syn/internal/domain"
 	"syn/internal/logging"
 	"syn/internal/repository/postgres"
 	"syn/internal/service"
@@ -129,7 +131,7 @@ func main() {
 	cmdQueue := queue.NewCommandQueue(1024, workerCount, logger)
 
 	verifySvc := service.NewVerificationService(verifyRepo, auditRepo, cfg.IDVerifyReviewerRoleIDs(), logger)
-	verifyHandler := verify.NewVerifyHandler(verifySvc, cfg.VerifiedRoleID, cfg.UnverifiedRoleID, lockMgr, logger)
+	verifyHandler := verify.NewVerifyHandler(verifySvc, cfg.IDVerifiedRoleID, cfg.UnverifiedRoleID, lockMgr, logger)
 
 	assetStore, err := storage.NewLocalAssetStore(cfg.AssetsDir)
 	if err != nil {
@@ -138,8 +140,9 @@ func main() {
 	}
 
 	rrRepo := postgres.NewReactionRoleRepo(dbPool)
-	rrSvc := service.NewReactionRoleService(rrRepo, verifyRepo, auditRepo, assetStore, cfg.TicketStaffRoleIDs(), cfg.VerifiedRoleID, logger)
+	rrSvc := service.NewReactionRoleService(rrRepo, verifyRepo, auditRepo, assetStore, cfg.TicketStaffRoleIDs(), cfg.IDVerifiedRoleID, logger)
 	rrSvc.AddProtectedRoles(cfg.IDVerifiedRoleID, cfg.UnverifiedRoleID, cfg.SpammerRoleID)
+	rrSvc.AddProtectedRoles(cfg.AllConfiguredLevelRoleIDs()...)
 	rrHandler := reaction_role.NewReactionRoleHandler(rrSvc, logger)
 	rrHandler.SetLockManager(lockMgr)
 	rrHandler.SetDMRoles(cfg.JoinAskToDMRoleID, cfg.AskToDMRoleID, cfg.DMsOpenRoleID, cfg.DMsClosedRoleID)
@@ -212,6 +215,9 @@ func main() {
 	idVerifyRepo := postgres.NewIDVerificationRepo(dbPool)
 	idVerifySvc := service.NewIDVerificationService(idVerifyRepo, verifyRepo, auditRepo, cfg.IDVerifyReviewerRoleIDs(), logger)
 	idVerifyHandler := id_verify.NewIDVerifyHandler(idVerifySvc, cfg, resCache, lockMgr, logger)
+	verifyHandler.SetWelcomeConfig(resCache, cfg.RolesChannelID)
+	verifyHandler.SetOnTicketComplete(idVerifyHandler.CompletePendingTicketFromVerifyCommand)
+	idVerifyHandler.SetVerifyHandler(verifyHandler)
 
 	// Administrator-Only Server Template Export & Development Server Apply Suite
 	templateSvc := service.NewServerTemplateService(logger)
@@ -228,10 +234,29 @@ func main() {
 	quoteSvc := service.NewQuoteService(quoteRepo, auditRepo, logger)
 	quoteHandler := quote.NewQuoteHandler(quoteSvc, cfg, resCache, logger)
 
-	// Level 2+ Temporary & Private Voice Channels (owner-managed, auto-deleted when empty)
+	// Level 4 (The Inner Circle) Temporary & Private Lockable Voice Channels (owner-managed, auto-deleted when empty)
 	tempVoiceRepo := postgres.NewTempVoiceRepo(dbPool)
-	tempVoiceSvc := service.NewTempVoiceService(tempVoiceRepo, cfg.LevelRoleIDs, logger)
+	tempVoiceSvc := service.NewTempVoiceService(tempVoiceRepo, cfg.TempVoiceLevelRoleIDs(), logger)
 	tempVoiceHandler := temp_voice.NewTempVoiceHandler(tempVoiceSvc, cfg, lockMgr, logger)
+
+	// Kink Utopia — Community Points & Level System (4 levels, automatic daily check-in, staff awards, audit logs)
+	pointsRepo := postgres.NewPointsRepo(dbPool)
+	pointsSvc := service.NewPointsService(pointsRepo, auditRepo, logger)
+	idVerifyGateRole := cfg.IDVerifiedRoleID
+	if idVerifyGateRole == "" {
+		idVerifyGateRole = cfg.VerifiedRoleID
+	}
+	pointsSvc.SetVerificationGate(verifyRepo, idVerifyGateRole)
+	pointsHandler := points.NewPointsHandler(pointsSvc, cfg, resCache, logger)
+	pointsHandler.SetOnRolesRefreshed(func(allLevelRoleIDs []string, level4RoleID string) {
+		rrSvc.AddProtectedRoles(allLevelRoleIDs...)
+		if level4RoleID != "" {
+			tempVoiceSvc.AddLevelRoleIDs(level4RoleID)
+		}
+	})
+	memberHandler.SetPointsService(pointsSvc)
+	verifyHandler.SetPointsService(pointsSvc)
+	idVerifyHandler.SetPointsService(pointsSvc)
 
 	// Public Web Server for Terms, Privacy Policy, Health, and Time-Series Metrics
 	webServer := web.NewServer(cfg.WebPort, logger)
@@ -270,9 +295,10 @@ func main() {
 	bot.SetSpoilerTTLHandler(spoilerTTLHandler)
 	bot.SetHoneypotHandler(honeypotHandler)
 	bot.SetQuoteHandler(quoteHandler)
+	bot.SetPointsHandler(pointsHandler)
 	if cfg.TempVCCreateChannelID != "" {
 		if !tempVoiceSvc.LevelGateConfigured() {
-			logger.Warn("temp voice enabled without level_role_ids; only Server Owners can create temporary voice channels")
+			logger.Warn("temp voice enabled without level_4_role_id/level_role_ids; only Server Owners can create temporary voice channels until Level 4 role is resolved")
 		}
 		bot.SetTempVoiceHandler(tempVoiceHandler)
 	}
@@ -285,6 +311,19 @@ func main() {
 	// Initialize Quote Hall of Fame service (restores winning custom status presence and begins weekly rollover worker)
 	if err := quoteSvc.Init(ctx, bot.Session(), cfg.GuildID, cfg.QuoteChannelID); err != nil {
 		logger.Warn("failed to initialize quote hall of fame service", "error", err)
+	}
+
+	// Initialize Community Points & Level service
+	if err := pointsSvc.Init(ctx, bot.Session(), domain.PointsConfig{
+		GuildID:      cfg.GuildID,
+		ChannelID:    cfg.PointsChannelID,
+		LogChannelID: cfg.PointsLogChannelID,
+		Level1RoleID: cfg.Level1RoleID,
+		Level2RoleID: cfg.Level2RoleID,
+		Level3RoleID: cfg.Level3RoleID,
+		Level4RoleID: cfg.Level4RoleID,
+	}); err != nil {
+		logger.Warn("failed to initialize community points service", "error", err)
 	}
 
 	// 5. Start the Bot
@@ -347,6 +386,20 @@ func main() {
 		} else {
 			rrSvc.AddProtectedRoles(roleID)
 			logger.Info("honeypot spam trap synchronized", "channel_id", chID, "spammer_role_id", roleID)
+		}
+	}()
+
+	// Automatically synchronize Kink Utopia Level 1–4 roles and post/update the Community Points & Level guide
+	// when a guide channel is configured or discovered.
+	go func() {
+		ptsCtx, ptsCancel := context.WithTimeout(ctx, 20*time.Second)
+		defer ptsCancel()
+		if chID, msgID, err := pointsHandler.EnsurePointsSetup(ptsCtx, bot.Session(), cfg.GuildID, "", "", true); err != nil {
+			if err != domain.ErrPointsChannelNotConfigured {
+				logger.Warn("failed to auto-sync community points & level system on startup", "error", err)
+			}
+		} else {
+			logger.Info("community points & level system synchronized", "channel_id", chID, "guide_message_id", msgID)
 		}
 	}()
 

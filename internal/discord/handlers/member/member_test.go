@@ -4,10 +4,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bwmarrin/discordgo"
 
+	"syn/internal/discord/cache"
 	"syn/internal/discord/handlers/common"
 	"syn/internal/discord/handlers/member"
 )
@@ -116,6 +119,64 @@ func TestMemberJoinHandler_AssignsJoinAskToDMRoleAndMatchesNames(t *testing.T) {
 	}
 	if common.IsDMPreferenceRoleName("Verified") {
 		t.Fatal("did not expect 'Verified' to be recognized as a DM preference role name")
+	}
+}
+
+func TestMemberJoinHandler_SendVerifiedWelcome_IgnoresGeneralCategoryAndPostsToGeneralText(t *testing.T) {
+	t.Parallel()
+
+	silentLogger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	resCache := cache.NewResourceCache(silentLogger)
+	h := member.NewMemberJoinHandler("guild_1", "role_unverified_123", silentLogger)
+	h.SetWelcome("ch_welcome", "ch_roles", resCache)
+
+	var mu sync.Mutex
+	var postedChannelID string
+	var postedBody string
+
+	session, _ := discordgo.New("Bot mock-token")
+	session.Client.Transport = common.MockRoundTripper(func(req *http.Request) (*http.Response, error) {
+		path := req.URL.Path
+		if req.Method == http.MethodGet && strings.HasSuffix(path, "/guilds/guild_1/channels") {
+			// Include a Category (type 4) named "General" AND a Text Channel (type 0) named "general"
+			body := `[
+				{"id":"cat_general","type":4,"name":"General"},
+				{"id":"ch_general_text","type":0,"name":"💬・general"},
+				{"id":"ch_more_kink_roles","type":0,"name":"🎭・more-kink-roles"},
+				{"id":"ch_about_me","type":0,"name":"📖・about-me"}
+			]`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Header:     make(http.Header),
+			}, nil
+		}
+		if req.Method == http.MethodPost && strings.Contains(path, "/messages") {
+			b, _ := io.ReadAll(req.Body)
+			mu.Lock()
+			postedChannelID = path
+			postedBody = string(b)
+			mu.Unlock()
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"id":"msg_1"}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+
+	h.SendVerifiedWelcome(session, "guild_1", "user_verified_777")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(postedChannelID, "/channels/ch_general_text/messages") {
+		t.Fatalf("expected second welcome message to be posted in #general text channel (ch_general_text), got path %q", postedChannelID)
+	}
+	if !strings.Contains(postedBody, "Verified and Joined") {
+		t.Errorf("expected second welcome message to announce 'Verified and Joined', got %s", postedBody)
+	}
+	if !strings.Contains(postedBody, "ch_more_kink_roles") || !strings.Contains(postedBody, "ch_about_me") {
+		t.Errorf("expected second welcome message to link ch_more_kink_roles and ch_about_me, got %s", postedBody)
 	}
 }
 

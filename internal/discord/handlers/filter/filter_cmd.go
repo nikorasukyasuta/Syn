@@ -3,9 +3,13 @@ package filter
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
+
+	"syn/internal/discord/handlers/common"
+	"syn/internal/domain"
 )
 
 // FilterCommandDefinition returns the Discord slash command schema for /filter.
@@ -52,6 +56,45 @@ func WarningsCommandDefinition() *discordgo.ApplicationCommand {
 				Description: "The member to view warning history for",
 				Type:        discordgo.ApplicationCommandOptionUser,
 				Required:    true,
+			},
+		},
+	}
+}
+
+// WarnCommandDefinition returns the Discord slash command schema for /warn (Staff Only).
+func WarnCommandDefinition() *discordgo.ApplicationCommand {
+	var defaultPerms int64 = 0
+	dmPermission := false
+
+	return &discordgo.ApplicationCommand{
+		Name:                     "warn",
+		Description:              "[Staff Only] Issue an official moderation warning to a server member",
+		DefaultMemberPermissions: &defaultPerms,
+		DMPermission:             &dmPermission,
+		Options: []*discordgo.ApplicationCommandOption{
+			{
+				Name:        "user",
+				Description: "The member receiving the official moderation warning",
+				Type:        discordgo.ApplicationCommandOptionUser,
+				Required:    true,
+			},
+			{
+				Name:        "reason",
+				Description: "Reason for issuing the warning (recorded in audit & moderation history)",
+				Type:        discordgo.ApplicationCommandOptionString,
+				Required:    true,
+			},
+			{
+				Name:        "rule",
+				Description: "Optional server rule or guideline violated (defaults to 'Staff Moderation')",
+				Type:        discordgo.ApplicationCommandOptionString,
+				Required:    false,
+			},
+			{
+				Name:        "message",
+				Description: "Optional offending message snippet or incident context",
+				Type:        discordgo.ApplicationCommandOptionString,
+				Required:    false,
 			},
 		},
 	}
@@ -154,14 +197,23 @@ func (h *FilterHandler) HandleWarningsCommand(s *discordgo.Session, i *discordgo
 			})
 			break
 		}
-		msgSnippet := w.MessageContent
+		msgSnippet := strings.TrimSpace(w.MessageContent)
+		if msgSnippet == "" {
+			msgSnippet = strings.TrimSpace(w.Reason)
+		}
 		if len(msgSnippet) > 100 {
 			msgSnippet = msgSnippet[:100] + "..."
 		}
+		val := fmt.Sprintf("Admin: <@%s>\nRule: `||%s||`", w.AdminID, w.RuleMatched)
+		if strings.TrimSpace(w.Reason) != "" && w.Reason != w.MessageContent {
+			val += fmt.Sprintf("\nReason: %s", w.Reason)
+		}
+		if msgSnippet != "" {
+			val += fmt.Sprintf("\nMessage: > %s", msgSnippet)
+		}
 		fields = append(fields, &discordgo.MessageEmbedField{
-			Name: fmt.Sprintf("Warning #%d • <t:%d:d>", len(warnings)-idx, w.CreatedAt.Unix()),
-			Value: fmt.Sprintf("Admin: <@%s>\nRule: `||%s||`\nMessage: > %s",
-				w.AdminID, w.RuleMatched, msgSnippet),
+			Name:   fmt.Sprintf("Warning #%d • <t:%d:d>", len(warnings)-idx, w.CreatedAt.Unix()),
+			Value:  val,
 			Inline: false,
 		})
 	}
@@ -184,5 +236,231 @@ func (h *FilterHandler) HandleWarningsCommand(s *discordgo.Session, i *discordgo
 			Flags:  discordgo.MessageFlagsEphemeral,
 		},
 	})
+}
+
+// HandleWarnCommand processes /warn user:<@user> reason:<...> [rule:<...>] [message:<...>] (Staff only).
+func (h *FilterHandler) HandleWarnCommand(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if i.Member == nil || i.Member.User == nil || !h.filterSvc.IsStaff(i.Member.Roles) {
+		h.respondEphemeral(s, i, "❌ Access Denied: `/warn` is restricted to server staff.")
+		return
+	}
+
+	cmdData := i.ApplicationCommandData()
+	optMap := common.OptionsToMap(cmdData.Options)
+
+	targetUser := common.ResolveTargetUser(s, cmdData, optMap["user"])
+	if targetUser == nil || targetUser.Bot {
+		h.respondEphemeral(s, i, "❌ Please select a valid human server member to warn.")
+		return
+	}
+
+	reason := ""
+	if opt, ok := optMap["reason"]; ok {
+		reason = strings.TrimSpace(opt.StringValue())
+	}
+	if reason == "" {
+		h.respondEphemeral(s, i, "❌ A warning `reason` is required.")
+		return
+	}
+
+	rule := "Staff Moderation"
+	if opt, ok := optMap["rule"]; ok && strings.TrimSpace(opt.StringValue()) != "" {
+		rule = strings.TrimSpace(opt.StringValue())
+	}
+
+	msgContext := reason
+	if opt, ok := optMap["message"]; ok && strings.TrimSpace(opt.StringValue()) != "" {
+		msgContext = strings.TrimSpace(opt.StringValue())
+	}
+
+	guildID := i.GuildID
+	if guildID == "" && h.cfg != nil {
+		guildID = h.cfg.GuildID
+	}
+	adminID := i.Member.User.ID
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	ticketID := ""
+	if h.ticketSvc != nil && i.ChannelID != "" {
+		if t, tErr := h.ticketSvc.GetTicketByChannel(ctx, guildID, i.ChannelID); tErr == nil && t != nil {
+			ticketID = t.ID
+		}
+	}
+
+	warning := &domain.UserWarning{
+		GuildID:        guildID,
+		UserID:         targetUser.ID,
+		AdminID:        adminID,
+		MessageContent: msgContext,
+		RuleMatched:    rule,
+		ChannelID:      i.ChannelID,
+		TicketID:       ticketID,
+		Reason:         reason,
+		CreatedAt:      time.Now().UTC(),
+	}
+
+	if err := h.filterSvc.RecordWarning(ctx, warning); err != nil {
+		h.logger.Error("failed to record manual staff warning", "error", err, "user_id", targetUser.ID, "admin_id", adminID)
+		h.respondEphemeral(s, i, fmt.Sprintf("❌ Failed to record warning in database: %v", err))
+		return
+	}
+
+	totalWarnings := 1
+	if allWarnings, wErr := h.filterSvc.GetWarnings(ctx, guildID, targetUser.ID); wErr == nil && len(allWarnings) > 0 {
+		totalWarnings = len(allWarnings)
+	}
+
+	// Attempt to notify the warned member via DM
+	dmSent := false
+	if dm, dmErr := s.UserChannelCreate(targetUser.ID); dmErr == nil && dm != nil {
+		dmEmbed := &discordgo.MessageEmbed{
+			Title: "⚠️ Official Moderation Warning — Kink Utopia",
+			Description: fmt.Sprintf(
+				"You have received an official moderation warning from Server Staff.\n\n"+
+					"• **Reason:** %s\n"+
+					"• **Rule / Guideline:** `%s`\n"+
+					"• **Total Warnings on File:** `%d`\n\n"+
+					"*Please review the server rules and respect community boundaries. If you have questions regarding this warning, please open a Support Ticket.*",
+				reason, rule, totalWarnings,
+			),
+			Color:     0xE74C3C,
+			Timestamp: warning.CreatedAt.Format(time.RFC3339),
+		}
+		if _, sErr := s.ChannelMessageSendEmbed(dm.ID, dmEmbed); sErr == nil {
+			dmSent = true
+		}
+	}
+
+	// Post moderation warning log to ticket/staff log channel
+	h.logStaffWarning(s, warning, totalWarnings, dmSent)
+
+	dmStatus := "📨 Delivered via DM"
+	if !dmSent {
+		dmStatus = "⚠️ Could not DM user (DMs closed)"
+	}
+
+	confirmEmbed := &discordgo.MessageEmbed{
+		Title: "⚠️ Official Moderation Warning Issued",
+		Description: fmt.Sprintf(
+			"Recorded formal warning **#%d** for <@%s> (`%s`).",
+			totalWarnings, targetUser.ID, targetUser.ID,
+		),
+		Color: 0xE74C3C,
+		Fields: []*discordgo.MessageEmbedField{
+			{
+				Name:   "Warned Member",
+				Value:  fmt.Sprintf("<@%s>", targetUser.ID),
+				Inline: true,
+			},
+			{
+				Name:   "Issued By",
+				Value:  fmt.Sprintf("<@%s>", adminID),
+				Inline: true,
+			},
+			{
+				Name:   "Total Warnings",
+				Value:  fmt.Sprintf("`%d`", totalWarnings),
+				Inline: true,
+			},
+			{
+				Name:   "Rule / Policy",
+				Value:  fmt.Sprintf("`%s`", rule),
+				Inline: true,
+			},
+			{
+				Name:   "User Notification",
+				Value:  dmStatus,
+				Inline: true,
+			},
+			{
+				Name:   "Reason",
+				Value:  reason,
+				Inline: false,
+			},
+		},
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: "Kink Utopia • Moderation & Safety Suite",
+		},
+		Timestamp: warning.CreatedAt.Format(time.RFC3339),
+	}
+
+	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Embeds: []*discordgo.MessageEmbed{confirmEmbed},
+			Flags:  discordgo.MessageFlagsEphemeral,
+		},
+	})
+}
+
+func (h *FilterHandler) logStaffWarning(s *discordgo.Session, w *domain.UserWarning, totalWarnings int, dmSent bool) {
+	if s == nil || w == nil || h.cfg == nil {
+		return
+	}
+	logChID := h.cfg.TicketLogChannelID
+	if logChID == "" {
+		logChID = h.cfg.StaffAlertChannelID
+	}
+	if logChID == "" && h.cache != nil {
+		if id, ok := h.cache.GetChannelID("ticket-logs"); ok {
+			logChID = id
+		} else if id, ok := h.cache.GetChannelID("ticket-log"); ok {
+			logChID = id
+		}
+	}
+	if logChID == "" {
+		return
+	}
+
+	dmStatus := "Delivered"
+	if !dmSent {
+		dmStatus = "Failed (DMs closed)"
+	}
+
+	embed := &discordgo.MessageEmbed{
+		Title:       "⚠️ Staff Warning Issued",
+		Description: fmt.Sprintf("<@%s> issued warning **#%d** to <@%s>.", w.AdminID, totalWarnings, w.UserID),
+		Color:       0xE67E22,
+		Fields: []*discordgo.MessageEmbedField{
+			{
+				Name:   "Member",
+				Value:  fmt.Sprintf("<@%s> (`%s`)", w.UserID, w.UserID),
+				Inline: true,
+			},
+			{
+				Name:   "Staff Member",
+				Value:  fmt.Sprintf("<@%s> (`%s`)", w.AdminID, w.AdminID),
+				Inline: true,
+			},
+			{
+				Name:   "Rule / Policy",
+				Value:  fmt.Sprintf("`%s`", w.RuleMatched),
+				Inline: true,
+			},
+			{
+				Name:   "Reason",
+				Value:  w.Reason,
+				Inline: false,
+			},
+			{
+				Name:   "Context Channel",
+				Value:  fmt.Sprintf("<#%s>", w.ChannelID),
+				Inline: true,
+			},
+			{
+				Name:   "DM Notification",
+				Value:  dmStatus,
+				Inline: true,
+			},
+		},
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: fmt.Sprintf("Kink Utopia • Total Warnings for Member: %d", totalWarnings),
+		},
+		Timestamp: w.CreatedAt.Format(time.RFC3339),
+	}
+
+	_, _ = s.ChannelMessageSendEmbed(logChID, embed)
 }
 

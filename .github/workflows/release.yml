@@ -1,0 +1,71 @@
+name: Production Deployment
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to deploy
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy release to EC2
+    if: github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: production
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+
+    steps:
+      - name: Validate deployment configuration
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_KEY: ${{ secrets.EC2_KEY }}
+          EC2_HOST_FINGERPRINT: ${{ secrets.EC2_HOST_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [[ -n "$EC2_HOST" ]] || missing+=(EC2_HOST)
+          [[ -n "$EC2_USER" ]] || missing+=(EC2_USER)
+          [[ -n "$EC2_KEY" ]] || missing+=(EC2_KEY)
+          [[ -n "$EC2_HOST_FINGERPRINT" ]] || missing+=(EC2_HOST_FINGERPRINT)
+          [[ -n "$RELEASE_TAG" ]] || missing+=(RELEASE_TAG)
+          for name in "${missing[@]}"; do
+            echo "::error::Required deployment secret or release tag is missing: ${name}"
+          done
+          [[ ${#missing[@]} -eq 0 ]]
+
+      - name: Deploy to EC2
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17 # v1.2.0
+        env:
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_KEY }}
+          fingerprint: ${{ secrets.EC2_HOST_FINGERPRINT }}
+          timeout: 30s
+          command_timeout: 30m
+          script_stop: true
+          envs: RELEASE_TAG
+          script: |
+            set -eu
+            cd app/syn
+
+            git check-ref-format "refs/tags/${RELEASE_TAG}"
+            git fetch --no-tags origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+            git checkout --detach "refs/tags/${RELEASE_TAG}"
+
+            chmod +x scripts/deploy/build_deploy.sh
+            ./scripts/deploy/build_deploy.sh --bot-only

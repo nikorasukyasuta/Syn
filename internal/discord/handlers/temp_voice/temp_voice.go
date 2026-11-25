@@ -254,7 +254,7 @@ func (h *TempVoiceHandler) HandleTempVoiceCommand(s *discordgo.Session, i *disco
 			return
 		}
 		if !h.canOwn(s, i.GuildID, chID, target.ID) {
-			common.RespondEphemeral(s, i, "❌ That member can't own a temporary voice channel (Level 2+ required).")
+			common.RespondEphemeral(s, i, "❌ That member can't own a temporary voice channel (**Level 4 — The Inner Circle** required).")
 			return
 		}
 		h.assignOwner(ctx, s, tc, target.ID)
@@ -294,7 +294,7 @@ func (h *TempVoiceHandler) handleClaim(ctx context.Context, s *discordgo.Session
 		return
 	}
 	if !h.canOwn(s, i.GuildID, tc.ChannelID, callerID) {
-		common.RespondEphemeral(s, i, "❌ You need Level 2+ (and no voice restriction) to own a temporary voice channel.")
+		common.RespondEphemeral(s, i, "❌ You need **👑 Level 4 — The Inner Circle** (and no voice restriction) to own a temporary voice channel.")
 		return
 	}
 	h.assignOwner(ctx, s, tc, callerID)

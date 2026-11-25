@@ -464,3 +464,79 @@ func TestFilterHandler_HandleMessageCreate(t *testing.T) {
 	})
 }
 
+func TestFilterHandler_HandleWarnCommand(t *testing.T) {
+	t.Parallel()
+
+	warnCmd := filter.WarnCommandDefinition()
+	if warnCmd.Name != "warn" {
+		t.Fatalf("expected command name 'warn', got %s", warnCmd.Name)
+	}
+
+	silentLogger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	cfg := &config.Config{
+		GuildID:            "guild_1",
+		StaffRoleIDs:       []string{"role_staff_admin"},
+		TicketLogChannelID: "chan_ticket_logs",
+	}
+
+	warningRepo := newMockFilterWarningRepo()
+	filterSvc := service.NewWordFilterService(warningRepo, cfg.StaffRoleIDs, silentLogger)
+	ticketRepo := newMockTicketRepo()
+	ticketSvc := service.NewTicketService(ticketRepo, cfg.StaffRoleIDs, silentLogger)
+	handler := filter.NewFilterHandler(filterSvc, ticketSvc, cfg, nil, silentLogger)
+
+	session := common.NewMockSessionWithResponse(http.StatusOK, `{"id":"dm_ch_1"}`)
+
+	interaction := &discordgo.InteractionCreate{
+		Interaction: &discordgo.Interaction{
+			ID:        "int_warn_cmd",
+			Token:     "tok_warn_cmd",
+			Type:      discordgo.InteractionApplicationCommand,
+			GuildID:   "guild_1",
+			ChannelID: "chan_general",
+			Member: &discordgo.Member{
+				User:  &discordgo.User{ID: "admin_staff_1", Username: "StaffMod"},
+				Roles: []string{"role_staff_admin"},
+			},
+			Data: discordgo.ApplicationCommandInteractionData{
+				Name: "warn",
+				Options: []*discordgo.ApplicationCommandInteractionDataOption{
+					{
+						Name:  "user",
+						Type:  discordgo.ApplicationCommandOptionUser,
+						Value: "warned_member_99",
+					},
+					{
+						Name:  "reason",
+						Type:  discordgo.ApplicationCommandOptionString,
+						Value: "Disrespectful behavior in general chat",
+					},
+					{
+						Name:  "rule",
+						Type:  discordgo.ApplicationCommandOptionString,
+						Value: "Rule #2 - Respect & Consent",
+					},
+				},
+				Resolved: &discordgo.ApplicationCommandInteractionDataResolved{
+					Users: map[string]*discordgo.User{
+						"warned_member_99": {ID: "warned_member_99", Username: "Member99"},
+					},
+				},
+			},
+		},
+	}
+
+	handler.HandleWarnCommand(session, interaction)
+
+	warnings, err := warningRepo.GetWarningsByUserID(context.Background(), "guild_1", "warned_member_99")
+	if err != nil || len(warnings) != 1 {
+		t.Fatalf("expected 1 warning recorded by /warn command, got %d (err=%v)", len(warnings), err)
+	}
+	if warnings[0].Reason != "Disrespectful behavior in general chat" {
+		t.Errorf("expected warning reason 'Disrespectful behavior in general chat', got %q", warnings[0].Reason)
+	}
+	if warnings[0].RuleMatched != "Rule #2 - Respect & Consent" {
+		t.Errorf("expected rule 'Rule #2 - Respect & Consent', got %q", warnings[0].RuleMatched)
+	}
+}
+

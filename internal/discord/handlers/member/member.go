@@ -1,6 +1,7 @@
 package member
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"syn/internal/discord/cache"
 	"syn/internal/discord/handlers/common"
 	"syn/internal/discord/syncutil"
+	"syn/internal/domain"
 	"syn/internal/service"
 )
 
@@ -21,6 +23,7 @@ type MemberJoinHandler struct {
 	unverifiedRoleID  string
 	joinAskToDMRoleID string
 	honeypotSvc       *service.HoneypotService
+	pointsSvc         *service.PointsService
 	lockMgr           *syncutil.UserLockManager
 	welcomeChannelID  string
 	rolesChannelID    string
@@ -46,6 +49,12 @@ func (h *MemberJoinHandler) SetJoinAskToDMRole(roleID string) {
 // have their Spammer quarantine re-applied instead of receiving normal join roles.
 func (h *MemberJoinHandler) SetHoneypotService(svc *service.HoneypotService) {
 	h.honeypotSvc = svc
+}
+
+// SetPointsService attaches the PointsService so newly joined members automatically receive
+// their starting Level 1 (The Curious) community role (or their restored unlocked level roles on rejoin).
+func (h *MemberJoinHandler) SetPointsService(svc *service.PointsService) {
+	h.pointsSvc = svc
 }
 
 // SetLockManager attaches a UserLockManager for serializing concurrent member operations.
@@ -114,6 +123,18 @@ func (h *MemberJoinHandler) HandleGuildMemberAdd(s *discordgo.Session, m *discor
 	askToDMRole := h.resolveJoinAskToDMRole(s, m.GuildID)
 	if askToDMRole != "" && askToDMRole != unverifiedRole {
 		h.assignRoleWithRetry(s, m.GuildID, m.User.ID, m.User.Username, askToDMRole, "ask_to_dm")
+	}
+
+	// Sync community level roles (Level 1 — The Curious by default, or any previously unlocked levels)
+	if h.pointsSvc != nil {
+		h.pointsSvc.SetDiscord(s)
+		highest := domain.LevelCurious
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if mp, err := h.pointsSvc.GetMemberPoints(ctx, m.GuildID, m.User.ID); err == nil && mp != nil && mp.HighestLevel > highest {
+			highest = mp.HighestLevel
+		}
+		cancel()
+		h.pointsSvc.SyncMemberLevelRoles(m.GuildID, m.User.ID, highest)
 	}
 
 	go h.sendWelcome(s, m.User)
