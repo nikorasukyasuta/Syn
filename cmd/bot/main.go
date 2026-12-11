@@ -390,7 +390,7 @@ func main() {
 	}()
 
 	// Automatically synchronize Kink Utopia Level 1–4 roles and post/update the Community Points & Level guide
-	// when a guide channel is configured or discovered.
+	// when a guide channel is configured or discovered, then start the 14-day perk maintenance sweep worker.
 	go func() {
 		ptsCtx, ptsCancel := context.WithTimeout(ctx, 20*time.Second)
 		defer ptsCancel()
@@ -401,6 +401,16 @@ func main() {
 		} else {
 			logger.Info("community points & level system synchronized", "channel_id", chID, "guide_message_id", msgID)
 		}
+
+		sweepCtx, sweepCancel := context.WithTimeout(ctx, 2*time.Minute)
+		if paused, err := pointsSvc.SweepInactiveMemberPerks(sweepCtx, cfg.GuildID); err != nil {
+			logger.Warn("startup 14-day community points inactivity sweep failed", "error", err)
+		} else if paused > 0 {
+			logger.Info("startup 14-day community points inactivity sweep completed", "paused_members", paused)
+		}
+		sweepCancel()
+
+		pointsSvc.StartInactivitySweepWorker(ctx, cfg.GuildID, 6*time.Hour)
 	}()
 
 	// 6. Block until OS termination signal (Docker stop / EC2 reboot)

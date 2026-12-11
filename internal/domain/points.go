@@ -26,6 +26,15 @@ const (
 	PointsThresholdLevel3 = 300
 	PointsThresholdLevel4 = 600
 
+	// PerkMaintenanceDays is the maximum number of days a member can go without
+	// server activity before their Level 2–4 role perks are temporarily paused.
+	PerkMaintenanceDays   = 14
+	PerkMaintenanceWindow = PerkMaintenanceDays * 24 * time.Hour
+
+	// DailyCheckinMinChars is the minimum trimmed character (rune) length a message
+	// must contain to count as a member's daily activity check-in.
+	DailyCheckinMinChars = 40
+
 	DefaultPointsChannelName = "community-levels"
 
 	ActivityDailyCheckin            = "daily_checkin"
@@ -341,6 +350,49 @@ type MemberPoints struct {
 	UpdatedAt       time.Time
 }
 
+// LastActivityAt returns the most recent activity timestamp for the member
+// (comparing UpdatedAt and the end of LastCheckinDate in UTC).
+func (m *MemberPoints) LastActivityAt() time.Time {
+	if m == nil {
+		return time.Time{}
+	}
+	last := m.UpdatedAt.UTC()
+	if m.LastCheckinDate != nil && !m.LastCheckinDate.IsZero() {
+		d := m.LastCheckinDate.UTC()
+		endOfCheckinDay := time.Date(d.Year(), d.Month(), d.Day(), 23, 59, 59, 0, time.UTC)
+		if endOfCheckinDay.After(last) {
+			last = endOfCheckinDay
+		}
+	}
+	return last
+}
+
+// IsPerkActive returns true if the member has been active within the 14-day PerkMaintenanceWindow
+// (or if they have no activity timestamp recorded yet / are at Level 1).
+func (m *MemberPoints) IsPerkActive(now time.Time) bool {
+	if m == nil || m.HighestLevel < LevelSocialite {
+		return true
+	}
+	last := m.LastActivityAt()
+	if last.IsZero() {
+		return true
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	return now.UTC().Sub(last) <= PerkMaintenanceWindow
+}
+
+// PerkExpiresAt returns the UTC timestamp when the member's 14-day activity window expires
+// if they do not send a message or earn points before then.
+func (m *MemberPoints) PerkExpiresAt() time.Time {
+	last := m.LastActivityAt()
+	if last.IsZero() {
+		return time.Time{}
+	}
+	return last.Add(PerkMaintenanceWindow)
+}
+
 // PointsAuditEntry represents an immutable ledger entry in points_audit_log.
 type PointsAuditEntry struct {
 	ID          string
@@ -380,4 +432,5 @@ type PointsRepository interface {
 	) (*AwardResult, error)
 	GetLeaderboard(ctx context.Context, guildID string, limit int) ([]*MemberPoints, error)
 	ListAuditLogs(ctx context.Context, guildID, filterUserID string, limit int) ([]*PointsAuditEntry, error)
+	ListInactiveMembers(ctx context.Context, guildID string, inactiveBefore time.Time) ([]*MemberPoints, error)
 }

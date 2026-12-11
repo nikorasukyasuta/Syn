@@ -147,5 +147,10 @@ func TestBuildUpdateAnnouncementEmbed(t *testing.T) {
 	if !strings.Contains(embed.Description, version.CurrentVersion) {
 		t.Errorf("expected announcement description to include %s", version.CurrentVersion)
 	}
+	for _, f := range embed.Fields {
+		if len(f.Value) > 1024 {
+			t.Errorf("announcement field %q exceeds Discord 1024-char limit (%d chars)", f.Name, len(f.Value))
+		}
+	}
 }
 

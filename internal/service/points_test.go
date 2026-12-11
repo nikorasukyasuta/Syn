@@ -186,6 +186,22 @@ func (r *fakePointsRepo) ListAuditLogs(_ context.Context, guildID, filterUserID 
 	return out, nil
 }
 
+func (r *fakePointsRepo) ListInactiveMembers(_ context.Context, guildID string, inactiveBefore time.Time) ([]*domain.MemberPoints, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*domain.MemberPoints
+	for _, m := range r.members {
+		if m.GuildID != guildID || m.HighestLevel < domain.LevelSocialite {
+			continue
+		}
+		if m.LastActivityAt().Before(inactiveBefore) {
+			cp := *m
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
 type fakePointsDiscord struct {
 	mu        sync.Mutex
 	userRoles map[string][]string
@@ -433,5 +449,87 @@ func TestPointsService_IDVerificationGateOnLevel2PlusRoles(t *testing.T) {
 	}
 	if !hasLvl2 {
 		t.Fatalf("expected Level 2 role to be assigned once 18+ ID verified, got %v", rolesAfterVerify)
+	}
+}
+
+func TestPointsService_InactivityPauseAndAutoRestore_AndBootstrapLevel4(t *testing.T) {
+	t.Parallel()
+
+	repo := newFakePointsRepo()
+	disc := newFakePointsDiscord()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	svc := service.NewPointsService(repo, nil, logger)
+	_ = svc.Init(context.Background(), disc, domain.PointsConfig{
+		GuildID:      "guild_1",
+		Level1RoleID: "role_lvl_1",
+		Level2RoleID: "role_lvl_2",
+		Level3RoleID: "role_lvl_3",
+		Level4RoleID: "role_lvl_4",
+	})
+
+	baseTime := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	svc.SetNow(func() time.Time { return baseTime })
+
+	ctx := context.Background()
+
+	// 1. Bootstrap member to Level 4 (600 points + roles 1..4)
+	res, err := svc.BootstrapMemberToLevel4(ctx, "guild_1", "user_boot", "admin_1")
+	if err != nil {
+		t.Fatalf("unexpected bootstrap error: %v", err)
+	}
+	if res.Member.Points != 600 || res.Member.HighestLevel != domain.LevelInnerCircle {
+		t.Fatalf("expected 600 points & Level 4 after bootstrap, got %d pts & level %d", res.Member.Points, res.Member.HighestLevel)
+	}
+
+	// Manually align the fake repo's UpdatedAt to baseTime
+	repo.mu.Lock()
+	repo.members["guild_1:user_boot"].UpdatedAt = baseTime
+	repo.mu.Unlock()
+
+	disc.mu.Lock()
+	if len(disc.userRoles["user_boot"]) != 4 {
+		disc.mu.Unlock()
+		t.Fatalf("expected all 4 roles after bootstrap, got %v", disc.userRoles["user_boot"])
+	}
+	disc.mu.Unlock()
+
+	// 2. Advance clock by 15 days (> 14-day PerkMaintenanceWindow) and run inactivity sweep
+	after15Days := baseTime.Add(15 * 24 * time.Hour)
+	svc.SetNow(func() time.Time { return after15Days })
+
+	paused, err := svc.SweepInactiveMemberPerks(ctx, "guild_1")
+	if err != nil {
+		t.Fatalf("unexpected sweep error: %v", err)
+	}
+	if paused != 1 {
+		t.Fatalf("expected 1 member to have perks paused after 15 days inactive, got %d", paused)
+	}
+
+	// Points & HighestLevel remain 600 & Level 4 in database, but Level 2–4 Discord roles are removed
+	mp, _ := svc.GetMemberPoints(ctx, "guild_1", "user_boot")
+	if mp.Points != 600 || mp.HighestLevel != domain.LevelInnerCircle {
+		t.Fatalf("expected points (600) and HighestLevel (4) to remain saved during inactivity pause, got %d pts & level %d", mp.Points, mp.HighestLevel)
+	}
+	disc.mu.Lock()
+	rolesWhilePaused := append([]string(nil), disc.userRoles["user_boot"]...)
+	disc.mu.Unlock()
+	if len(rolesWhilePaused) != 1 || rolesWhilePaused[0] != "role_lvl_1" {
+		t.Fatalf("expected only Level 1 role while perks paused for inactivity, got %v", rolesWhilePaused)
+	}
+
+	// 3. Member sends a message on day 15 -> daily check-in automatically restores all unlocked Level 1–4 roles!
+	repo.mu.Lock()
+	// Make fake repo use after15Days on next transaction
+	repo.mu.Unlock()
+	if _, err := svc.RecordDailyCheckin(ctx, "guild_1", "user_boot"); err != nil {
+		t.Fatalf("unexpected daily check-in error: %v", err)
+	}
+
+	disc.mu.Lock()
+	rolesRestored := append([]string(nil), disc.userRoles["user_boot"]...)
+	disc.mu.Unlock()
+	if len(rolesRestored) != 4 {
+		t.Fatalf("expected all 4 unlocked level roles to be automatically restored upon activity, got %v", rolesRestored)
 	}
 }

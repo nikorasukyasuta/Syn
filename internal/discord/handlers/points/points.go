@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bwmarrin/discordgo"
 
@@ -51,7 +52,7 @@ func (h *PointsHandler) SetOnRolesRefreshed(fn func(allLevelRoleIDs []string, le
 }
 
 // HandleMessageCreate awards the automatic 5-point Daily Activity/Check-in on a member's first
-// genuine message of the UTC day and ensures their unlocked community level roles are synced.
+// genuine message of at least 40 characters of the UTC day and ensures their unlocked community level roles are synced.
 func (h *PointsHandler) HandleMessageCreate(s *discordgo.Session, m *discordgo.MessageCreate) {
 	if m == nil || m.Message == nil || m.Author == nil || m.Author.Bot || m.GuildID == "" {
 		return
@@ -63,8 +64,8 @@ func (h *PointsHandler) HandleMessageCreate(s *discordgo.Session, m *discordgo.M
 	if h.cfg != nil && h.cfg.HoneypotChannelID != "" && m.ChannelID == h.cfg.HoneypotChannelID {
 		return
 	}
-	// Require genuine message content or attachment
-	if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 {
+	// Require a message with at least 40 characters (excluding leading/trailing whitespace)
+	if utf8.RuneCountInString(strings.TrimSpace(m.Content)) < domain.DailyCheckinMinChars {
 		return
 	}
 
@@ -93,6 +94,8 @@ func (h *PointsHandler) HandlePointsCommand(s *discordgo.Session, i *discordgo.I
 		opts := common.OptionsToMap(sub.Options)
 		target := common.ResolveTargetUser(s, cmdData, opts["member"])
 		h.handleProfile(s, i, target)
+	case "earn":
+		h.handleHowToEarnEphemeral(s, i)
 	case "leaderboard":
 		h.handleLeaderboard(s, i)
 	case "guide":
@@ -102,12 +105,12 @@ func (h *PointsHandler) HandlePointsCommand(s *discordgo.Session, i *discordgo.I
 	}
 }
 
-// HandlePointsStaffCommand routes Server Staff-only /points-staff subcommands (award, adjust, audit, setup, nsfw-channel).
+// HandlePointsStaffCommand routes Server Staff-only /points-staff subcommands (award, adjust, audit, setup, nsfw-channel, sweep-inactive, post-earn).
 func (h *PointsHandler) HandlePointsStaffCommand(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	h.svc.SetDiscord(s)
 	cmdData := i.ApplicationCommandData()
 	if len(cmdData.Options) == 0 {
-		common.RespondEphemeral(s, i, "Usage: `/points-staff award | adjust | audit | setup | nsfw-channel`")
+		common.RespondEphemeral(s, i, "Usage: `/points-staff award | adjust | audit | setup | nsfw-channel | sweep-inactive | post-earn`")
 		return
 	}
 
@@ -123,6 +126,10 @@ func (h *PointsHandler) HandlePointsStaffCommand(s *discordgo.Session, i *discor
 		h.handleStaffSetup(s, i, cmdData, sub)
 	case "nsfw-channel":
 		h.handleStaffNSFWChannel(s, i, cmdData, sub)
+	case "sweep-inactive":
+		h.handleStaffSweepInactive(s, i)
+	case "post-earn":
+		h.handleStaffPostEarn(s, i, cmdData, sub)
 	default:
 		common.RespondEphemeral(s, i, fmt.Sprintf("Unknown staff subcommand: `%s`", sub.Name))
 	}
@@ -138,6 +145,9 @@ func (h *PointsHandler) HandleComponentInteraction(s *discordgo.Session, i *disc
 	switch i.MessageComponentData().CustomID {
 	case PointsMyProfileButtonID:
 		h.handleProfile(s, i, nil)
+		return true
+	case PointsHowToEarnButtonID:
+		h.handleHowToEarnEphemeral(s, i)
 		return true
 	case PointsLeaderboardButtonID:
 		h.handleLeaderboard(s, i)
@@ -196,6 +206,41 @@ func (h *PointsHandler) handleLeaderboard(s *discordgo.Session, i *discordgo.Int
 func (h *PointsHandler) handleGuideEphemeral(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	embeds := BuildPointsGuideEmbeds(h.svc.Config())
 	respondEphemeralEmbeds(s, i, embeds)
+}
+
+func (h *PointsHandler) handleHowToEarnEphemeral(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	embed := BuildHowToEarnPointsEmbed()
+	respondEphemeralEmbeds(s, i, []*discordgo.MessageEmbed{embed})
+}
+
+func (h *PointsHandler) handleStaffPostEarn(
+	s *discordgo.Session,
+	i *discordgo.InteractionCreate,
+	cmdData discordgo.ApplicationCommandInteractionData,
+	sub *discordgo.ApplicationCommandInteractionDataOption,
+) {
+	opts := common.OptionsToMap(sub.Options)
+	targetChID := i.ChannelID
+	if ch := common.ResolveTargetChannel(s, cmdData, opts["channel"]); ch != nil && ch.ID != "" {
+		targetChID = ch.ID
+	}
+	if targetChID == "" {
+		common.RespondEphemeral(s, i, "❌ Could not determine the target channel.")
+		return
+	}
+
+	embed := BuildHowToEarnPointsEmbed()
+	components := BuildPointsGuideComponents()
+	if _, err := s.ChannelMessageSendComplex(targetChID, &discordgo.MessageSend{
+		Embeds:     []*discordgo.MessageEmbed{embed},
+		Components: components,
+	}); err != nil {
+		h.logger.Error("failed to post how-to-earn-points embed", "channel_id", targetChID, "error", err)
+		common.RespondEphemeral(s, i, fmt.Sprintf("❌ Failed to post embed to <#%s>: %v", targetChID, err))
+		return
+	}
+
+	common.RespondEphemeral(s, i, fmt.Sprintf("✅ Posted the **How to Earn Community Points** embed in <#%s>.", targetChID))
 }
 
 func (h *PointsHandler) handleStaffAward(
@@ -364,6 +409,127 @@ func (h *PointsHandler) handleStaffSetup(
 		formatRoleMention(cfg.Level3RoleID),
 		formatRoleMention(cfg.Level4RoleID),
 	))
+}
+
+func (h *PointsHandler) handleStaffSweepInactive(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	guildID := i.GuildID
+	if guildID == "" && h.cfg != nil {
+		guildID = h.cfg.GuildID
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pausedCount, err := h.svc.SweepInactiveMemberPerks(ctx, guildID)
+	if err != nil {
+		common.RespondEphemeral(s, i, fmt.Sprintf("❌ Failed to run 14-day inactivity sweep: %v", err))
+		return
+	}
+
+	common.RespondEphemeral(s, i, fmt.Sprintf(
+		"✅ **14-Day Perk Maintenance Sweep Complete!**\n"+
+			"• **Members with Level 2–4 Perks Paused (14+ Days Inactive):** `%d`\n"+
+			"*(Points and unlocked levels remain saved and automatically restore on their next activity.)*",
+		pausedCount,
+	))
+}
+
+// BootstrapAllVerifiedMembersToLevel4 resolves or creates the Level 1–4 Discord roles, scans all
+// current 18+ Verified human members in the server, awards them the points needed to reach 600 points,
+// and assigns them the Level 4 (The Inner Circle) and stacked Level 1–3 Discord roles.
+func (h *PointsHandler) BootstrapAllVerifiedMembersToLevel4(
+	ctx context.Context,
+	s *discordgo.Session,
+	guildID, actorID string,
+) (int, error) {
+	if s == nil {
+		return 0, fmt.Errorf("discord session is required")
+	}
+	guildID = strings.TrimSpace(guildID)
+	if guildID == "" && h.cfg != nil {
+		guildID = strings.TrimSpace(h.cfg.GuildID)
+	}
+	if guildID == "" {
+		return 0, fmt.Errorf("guild_id is required")
+	}
+
+	h.svc.SetDiscord(s)
+	pCfg := h.svc.Config()
+	if pCfg.GuildID == "" {
+		pCfg.GuildID = guildID
+	}
+
+	// Ensure Level 1–4 roles exist in Discord and are saved in points_config
+	h.resolveOrCreateLevelRoles(s, guildID, &pCfg, true)
+	if err := h.svc.UpdateConfig(ctx, pCfg); err != nil {
+		h.logger.Warn("failed to persist resolved level roles during bootstrap", "error", err)
+	}
+
+	verifiedRoles := make(map[string]bool)
+	spammerRole := ""
+	if h.cfg != nil {
+		if id := strings.TrimSpace(h.cfg.IDVerifiedRoleID); id != "" {
+			verifiedRoles[id] = true
+		}
+		if id := strings.TrimSpace(h.cfg.VerifiedRoleID); id != "" {
+			verifiedRoles[id] = true
+		}
+		spammerRole = strings.TrimSpace(h.cfg.SpammerRoleID)
+	}
+
+	after := ""
+	upgraded := 0
+	for {
+		members, err := s.GuildMembers(guildID, after, 1000)
+		if err != nil {
+			return upgraded, fmt.Errorf("fetching guild members: %w", err)
+		}
+		if len(members) == 0 {
+			break
+		}
+
+		for _, m := range members {
+			if m == nil || m.User == nil || m.User.Bot {
+				continue
+			}
+
+			isSpammer := false
+			hasVerifiedRole := false
+			for _, rid := range m.Roles {
+				if spammerRole != "" && rid == spammerRole {
+					isSpammer = true
+					break
+				}
+				if verifiedRoles[rid] {
+					hasVerifiedRole = true
+				}
+			}
+			if isSpammer {
+				continue
+			}
+
+			if !hasVerifiedRole && !h.svc.IsMemberIDVerified(ctx, guildID, m.User.ID) {
+				continue
+			}
+
+			if _, bErr := h.svc.BootstrapMemberToLevel4(ctx, guildID, m.User.ID, actorID); bErr != nil {
+				h.logger.Warn("failed to bootstrap member to Level 4",
+					"user_id", m.User.ID,
+					"username", m.User.Username,
+					"error", bErr,
+				)
+				continue
+			}
+			upgraded++
+		}
+
+		if len(members) < 1000 {
+			break
+		}
+		after = members[len(members)-1].User.ID
+	}
+
+	return upgraded, nil
 }
 
 // EnsurePointsSetup resolves or creates Level 1–4 roles, resolves or creates the Community Points channel,

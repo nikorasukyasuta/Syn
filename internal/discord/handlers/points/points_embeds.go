@@ -10,6 +10,68 @@ import (
 	"syn/internal/domain"
 )
 
+// BuildHowToEarnPointsEmbed constructs a rich, structured Discord embed explaining
+// all automatic and staff-awarded ways to earn Community Points in Kink Utopia,
+// including the 40-character daily check-in rule and 14-day perk maintenance window.
+func BuildHowToEarnPointsEmbed() *discordgo.MessageEmbed {
+	return &discordgo.MessageEmbed{
+		Author: &discordgo.MessageEmbedAuthor{
+			Name: "🌙 Kink Utopia • Community Rewards",
+		},
+		Title: "✨ HOW TO EARN COMMUNITY POINTS",
+		Description: "There are plenty of ways to build your points, unlock new server privileges, and progress towards **The Inner Circle**!\n" +
+			"━━━━━━━━━━━━━━━━━━━━",
+		Color: 0xE91E63,
+		Fields: []*discordgo.MessageEmbedField{
+			{
+				Name: "💬 Automatic Daily Activity Check-In — `5 Points / Day`",
+				Value: fmt.Sprintf(
+					"> Send at least **1 genuine message of %d+ characters** each day (UTC) in any regular channel to automatically earn **`+5 Points`** — no command needed!\n"+
+						"• *Refreshes your **%d-day activity window** to keep Level 2–4 perks active (and instantly restores paused perks if you've been away).*",
+					domain.DailyCheckinMinChars,
+					domain.PerkMaintenanceDays,
+				),
+				Inline: false,
+			},
+			{
+				Name: "🎭 Events & Challenges",
+				Value: "🎉 **Organised Server Events** — `25 pts`\n" +
+					"🎭 **Community Challenges** — `20 pts`\n" +
+					"📸 **Photo Challenges** — `15 pts`\n" +
+					"🏆 **Challenge Winner** — `+15 bonus`",
+				Inline: true,
+			},
+			{
+				Name: "🤝 Community & Mentorship",
+				Value: "🌟 **Exceptional Contribution** — `10–25 pts`\n" +
+					"📚 **Educational Discussions** — `10 pts`\n" +
+					"🤝 **Helping a New Member** — `10 pts`\n" +
+					"*Awarded by Staff upon participation.*",
+				Inline: true,
+			},
+			{
+				Name: "📈 Community Level Milestones",
+				Value: "✨ **Level 1 — The Curious:** `0 pts`\n" +
+					"🎙️ **Level 2 — The Socialite:** `100 pts` *(NSFW/Galleries w/ 18+ ID, Voice, Streams)*\n" +
+					"💎 **Level 3 — The Devoted:** `300 pts` *(Exclusive Challenges, Special Events, Polls)*\n" +
+					"👑 **Level 4 — The Inner Circle:** `600 pts` *(Temp Lockable VCs, Tasking, High-Protocol)*",
+				Inline: false,
+			},
+			{
+				Name: "📜 Good to Know",
+				Value: "• Points are earned through **genuine participation** — not spam or message farming.\n" +
+					"• **Once a level is unlocked, it remains unlocked** (stay active once every **14 days** to keep Level 2–4 role perks active).\n" +
+					"• NSFW & gallery channels always require **18+ Age & ID Verification**.",
+				Inline: false,
+			},
+		},
+		Footer: &discordgo.MessageEmbedFooter{
+			Text: "Kink Utopia • Use /points me to check your balance & progress",
+		},
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
 // BuildPointsGuideEmbeds constructs the official Kink Utopia Community Points & Level System
 // channel guide embeds matching the server's exact brand copy.
 func BuildPointsGuideEmbeds(cfg domain.PointsConfig) []*discordgo.MessageEmbed {
@@ -40,22 +102,12 @@ func BuildPointsGuideEmbeds(cfg domain.PointsConfig) []*discordgo.MessageEmbed {
 			"• ⛓️ Access to the Utopia Tasking section, including negotiated tasks, challenges and consensual D/s activities.\n"+
 			"• 👑 High-Protocol chat", roleTag(4, "Level 4"))
 
-	earnDesc := "There are plenty of ways to build your points and work towards your next level!\n\n" +
-		"💬 **Daily activity/check-in** — `5 Points`\n" +
-		"📚 **Educational discussion participation** — `10 Points`\n" +
-		"🎭 **Completing community challenges** — `20 Points`\n" +
-		"🎉 **Attending organised server events** — `25 Points`\n" +
-		"📸 **Photo challenge participation** — `15 Points`\n" +
-		"🏆 **Winning a community challenge** — `+15 Bonus Points`\n" +
-		"🤝 **Helping a new member settle in** — `10 Points`\n" +
-		"🌟 **Exceptional community contribution** — `10–25 Points`\n\n" +
-		"*Some activities may require staff approval or verification before points are awarded.*"
-
 	infoDesc := "❤️ Points are awarded for genuine participation, not spam or message farming.\n\n" +
 		"❤️ Daily check-ins and routine activities are subject to earning limits.\n\n" +
 		"❤️ Challenge and event points are awarded for actual participation, not simply signing up.\n\n" +
 		"❤️ Points cannot be bought, sold, transferred or exchanged between members.\n\n" +
 		"❤️ Once a level is unlocked, it remains unlocked.\n\n" +
+		"❤️ To maintain your Level 2–4 role perks, stay active with at least 1 message or community activity every **14 days** (perks pause while inactive and automatically restore on your next activity).\n\n" +
 		"❤️ All restricted content still requires appropriate age and ID verification, regardless of points or level.\n\n" +
 		"❤️ Tasking access does not override consent, negotiation, personal limits or server rules.\n\n" +
 		"❤️ Lockable voice channels remain subject to Utopia rules and moderator oversight.\n\n" +
@@ -66,17 +118,17 @@ func BuildPointsGuideEmbeds(cfg domain.PointsConfig) []*discordgo.MessageEmbed {
 		"**Get involved. Be respectful. Support your community. Earn your place.**\n\n" +
 		"Your journey through Utopia starts now. 🌙"
 
+	earnEmbed := BuildHowToEarnPointsEmbed()
+	earnEmbed.Footer = nil
+	earnEmbed.Timestamp = ""
+
 	return []*discordgo.MessageEmbed{
 		{
 			Title:       "🌙 KINK UTOPIA — COMMUNITY POINTS & LEVEL SYSTEM",
 			Description: levelsDesc,
 			Color:       0x9B59B6,
 		},
-		{
-			Title:       "✨ HOW TO EARN POINTS",
-			Description: earnDesc,
-			Color:       0xE91E63,
-		},
+		earnEmbed,
 		{
 			Title:       "📜 IMPORTANT INFORMATION",
 			Description: infoDesc,
@@ -98,6 +150,12 @@ func BuildPointsGuideComponents() []discordgo.MessageComponent {
 					Label:    "My Points & Level",
 					Style:    discordgo.PrimaryButton,
 					Emoji:    &discordgo.ComponentEmoji{Name: "🌙"},
+				},
+				discordgo.Button{
+					CustomID: PointsHowToEarnButtonID,
+					Label:    "How to Earn Points",
+					Style:    discordgo.SuccessButton,
+					Emoji:    &discordgo.ComponentEmoji{Name: "✨"},
 				},
 				discordgo.Button{
 					CustomID: PointsLeaderboardButtonID,
@@ -150,6 +208,21 @@ func BuildMemberProfileEmbed(
 		unlocksBuilder.WriteString("• " + u + "\n")
 	}
 
+	nowUTC := time.Now().UTC()
+	perkStatus := "🟢 **Active** *(Level 1 base access)*"
+	if mp.HighestLevel >= domain.LevelSocialite {
+		if mp.IsPerkActive(nowUTC) {
+			exp := mp.PerkExpiresAt()
+			if !exp.IsZero() {
+				perkStatus = fmt.Sprintf("🟢 **Active & Maintained** *(14-day window refreshes on activity • valid until <t:%d:R>)*", exp.Unix())
+			} else {
+				perkStatus = "🟢 **Active & Maintained** *(requires activity at least once every 14 days)*"
+			}
+		} else {
+			perkStatus = fmt.Sprintf("⏸️ **Perks Paused (14+ Days Inactive)** — *Send a message of %d+ characters in the server to immediately restore your unlocked Level 2–4 roles!*", domain.DailyCheckinMinChars)
+		}
+	}
+
 	fields := []*discordgo.MessageEmbedField{
 		{
 			Name:   "Current Level",
@@ -160,6 +233,11 @@ func BuildMemberProfileEmbed(
 			Name:   "Total Points",
 			Value:  fmt.Sprintf("✨ **`%d POINTS`**", mp.Points),
 			Inline: true,
+		},
+		{
+			Name:   "Perk Activity Status (14-Day Window)",
+			Value:  perkStatus,
+			Inline: false,
 		},
 		{
 			Name:   "Next Milestone",

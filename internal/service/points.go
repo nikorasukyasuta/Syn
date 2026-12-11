@@ -34,6 +34,7 @@ type PointsService struct {
 	cfg              domain.PointsConfig
 	idVerifiedRoleID string
 	dailyCheckin     map[string]string // "guildID:userID" -> "YYYY-MM-DD" (UTC)
+	pausedPerks      map[string]bool   // "guildID:userID" -> true when Level 2–4 roles are paused for 14d inactivity
 }
 
 // NewPointsService constructs a new PointsService.
@@ -47,6 +48,7 @@ func NewPointsService(repo domain.PointsRepository, audit domain.AuditRepository
 		logger:       logger,
 		now:          time.Now,
 		dailyCheckin: make(map[string]string),
+		pausedPerks:  make(map[string]bool),
 	}
 }
 
@@ -212,6 +214,7 @@ func (s *PointsService) RecordDailyCheckin(ctx context.Context, guildID, userID 
 
 	s.mu.Lock()
 	s.dailyCheckin[cacheKey] = todayKey
+	delete(s.pausedPerks, cacheKey)
 	s.mu.Unlock()
 
 	if res.AlreadyCheckedIn {
@@ -271,6 +274,10 @@ func (s *PointsService) AwardActivity(
 	if err != nil {
 		return nil, err
 	}
+
+	s.mu.Lock()
+	delete(s.pausedPerks, guildID+":"+userID)
+	s.mu.Unlock()
 
 	s.logSystemAudit(ctx, actorID, userID, fmt.Sprintf(
 		"points_award:%s +%d (total=%d, level=%d, note=%q)",
@@ -338,7 +345,9 @@ func (s *PointsService) ListAuditLogs(ctx context.Context, guildID, filterUserID
 
 // SyncMemberLevelRoles stacks all configured Discord level roles up to highestLevel (Level 1 .. highestLevel).
 // Level 1 (The Curious) is assigned to all members. Level 2+ roles (The Socialite, The Devoted, The Inner Circle)
-// are only assigned on Discord once the member is 18+ ID Verified.
+// are only assigned on Discord once the member is 18+ ID Verified AND active within the 14-day PerkMaintenanceWindow.
+// If a member is inactive for more than 14 days, their Level 2–4 Discord roles are temporarily removed
+// (while their points and unlocked level remain saved) and are automatically restored on their next activity.
 func (s *PointsService) SyncMemberLevelRoles(guildID, userID string, highestLevel int) []string {
 	s.mu.RLock()
 	d := s.discord
@@ -359,8 +368,10 @@ func (s *PointsService) SyncMemberLevelRoles(guildID, userID string, highestLeve
 	defer cancel()
 
 	idVerified := s.IsMemberIDVerified(ctx, guildID, userID)
+	perkActive := s.IsMemberPerkActive(ctx, guildID, userID)
+
 	maxAllowedDiscordLevel := highestLevel
-	if !idVerified {
+	if !idVerified || !perkActive {
 		maxAllowedDiscordLevel = domain.LevelCurious
 	}
 
@@ -383,8 +394,8 @@ func (s *PointsService) SyncMemberLevelRoles(guildID, userID string, highestLeve
 		assigned = append(assigned, roleID)
 	}
 
-	// If the member is not 18+ ID Verified, ensure any Level 2–4 Discord roles are not active on them
-	if !idVerified {
+	// If the member is not 18+ ID Verified or is inactive > 14 days, ensure any Level 2–4 Discord roles are temporarily removed
+	if !idVerified || !perkActive {
 		if roleRemover, ok := d.(interface {
 			GuildMemberRoleRemove(guildID, userID, roleID string, options ...discordgo.RequestOption) error
 		}); ok {
@@ -398,6 +409,153 @@ func (s *PointsService) SyncMemberLevelRoles(guildID, userID string, highestLeve
 	}
 
 	return assigned
+}
+
+// IsMemberPerkActive checks whether a member has been active within the 14-day PerkMaintenanceWindow.
+func (s *PointsService) IsMemberPerkActive(ctx context.Context, guildID, userID string) bool {
+	if s.repo == nil {
+		return true
+	}
+	s.mu.RLock()
+	nowUTC := s.now().UTC()
+	s.mu.RUnlock()
+
+	mp, err := s.repo.GetMemberPoints(ctx, guildID, userID)
+	if err != nil || mp == nil {
+		return true
+	}
+	return mp.IsPerkActive(nowUTC)
+}
+
+// SweepInactiveMemberPerks checks for members with Level 2+ who have had no server activity
+// in the past 14 days (domain.PerkMaintenanceWindow) and temporarily removes their Level 2–4
+// Discord roles while keeping their points and unlocked level intact in PostgreSQL.
+func (s *PointsService) SweepInactiveMemberPerks(ctx context.Context, guildID string) (int, error) {
+	if s.repo == nil || strings.TrimSpace(guildID) == "" {
+		return 0, nil
+	}
+
+	s.mu.RLock()
+	nowUTC := s.now().UTC()
+	s.mu.RUnlock()
+
+	cutoff := nowUTC.Add(-domain.PerkMaintenanceWindow)
+	inactiveList, err := s.repo.ListInactiveMembers(ctx, guildID, cutoff)
+	if err != nil {
+		return 0, err
+	}
+
+	pausedCount := 0
+	for _, mp := range inactiveList {
+		if mp == nil || mp.HighestLevel < domain.LevelSocialite {
+			continue
+		}
+		if mp.IsPerkActive(nowUTC) {
+			continue
+		}
+
+		cacheKey := guildID + ":" + mp.UserID
+		s.mu.RLock()
+		alreadyPaused := s.pausedPerks[cacheKey]
+		s.mu.RUnlock()
+
+		// SyncMemberLevelRoles sees IsPerkActive == false and removes Level 2–4 Discord roles while keeping Level 1
+		s.SyncMemberLevelRoles(guildID, mp.UserID, mp.HighestLevel)
+
+		if !alreadyPaused {
+			s.mu.Lock()
+			s.pausedPerks[cacheKey] = true
+			s.mu.Unlock()
+
+			s.logSystemAudit(ctx, "system", mp.UserID, fmt.Sprintf(
+				"points_perks_paused_inactivity:14d (points=%d, highest_level=%d)",
+				mp.Points, mp.HighestLevel,
+			))
+		}
+		pausedCount++
+	}
+
+	return pausedCount, nil
+}
+
+// StartInactivitySweepWorker runs a background goroutine that periodically sweeps inactive
+// members (> 14 days without activity) to pause their Level 2–4 Discord role perks until they are active again.
+func (s *PointsService) StartInactivitySweepWorker(ctx context.Context, guildID string, interval time.Duration) {
+	if strings.TrimSpace(guildID) == "" {
+		return
+	}
+	if interval <= 0 {
+		interval = 6 * time.Hour
+	}
+
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				sweepCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+				paused, err := s.SweepInactiveMemberPerks(sweepCtx, guildID)
+				cancel()
+				if err != nil {
+					s.logger.Warn("periodic community points inactivity sweep failed", "guild_id", guildID, "error", err)
+				} else if paused > 0 {
+					s.logger.Info("periodic community points inactivity sweep completed", "guild_id", guildID, "paused_members", paused)
+				}
+			}
+		}
+	}()
+}
+
+// BootstrapMemberToLevel4 ensures a member has at least 600 points (Level 4 — The Inner Circle),
+// refreshes their activity timestamp, and assigns their stacked Level 1–4 Discord roles.
+func (s *PointsService) BootstrapMemberToLevel4(
+	ctx context.Context,
+	guildID, userID, actorID string,
+) (*domain.AwardResult, error) {
+	guildID = strings.TrimSpace(guildID)
+	userID = strings.TrimSpace(userID)
+	actorID = strings.TrimSpace(actorID)
+	if actorID == "" {
+		actorID = "system_bootstrap"
+	}
+	if guildID == "" || userID == "" {
+		return nil, domain.ErrTargetUserRequired
+	}
+
+	cur, err := s.repo.GetMemberPoints(ctx, guildID, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	delta := domain.PointsThresholdLevel4 - cur.Points
+	if delta < 0 {
+		delta = 0
+	}
+
+	res, err := s.repo.ApplyPointsTransaction(
+		ctx,
+		guildID,
+		userID,
+		actorID,
+		domain.ActivityStaffAdjustment,
+		delta,
+		"One-off Level 4 bootstrap: Granted 600 points & Level 4 — The Inner Circle",
+		nil,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	delete(s.pausedPerks, guildID+":"+userID)
+	s.mu.Unlock()
+
+	s.SyncMemberLevelRoles(guildID, userID, domain.LevelInnerCircle)
+	return res, nil
 }
 
 func (s *PointsService) logSystemAudit(ctx context.Context, actorID, targetID, action string) {

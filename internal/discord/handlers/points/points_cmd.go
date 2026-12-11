@@ -10,6 +10,7 @@ import (
 
 const (
 	PointsMyProfileButtonID   = "btn_points_me"
+	PointsHowToEarnButtonID   = "btn_points_earn"
 	PointsLeaderboardButtonID = "btn_points_leaderboard"
 )
 
@@ -19,7 +20,7 @@ func PointsCommandDefinition() *discordgo.ApplicationCommand {
 
 	return &discordgo.ApplicationCommand{
 		Name:         "points",
-		Description:  "View your Kink Utopia Community Points, unlocked Level, and community leaderboard",
+		Description:  "View your Kink Utopia Community Points, how to earn points, and community leaderboard",
 		DMPermission: &dmPermission,
 		Options: []*discordgo.ApplicationCommandOption{
 			{
@@ -34,6 +35,11 @@ func PointsCommandDefinition() *discordgo.ApplicationCommand {
 						Required:    false,
 					},
 				},
+			},
+			{
+				Name:        "earn",
+				Description: "View the rich guide on how to earn Community Points and maintain level perks",
+				Type:        discordgo.ApplicationCommandOptionSubCommand,
 			},
 			{
 				Name:        "leaderboard",
@@ -212,6 +218,28 @@ func PointsStaffCommandDefinition() *discordgo.ApplicationCommand {
 								Name:  "🔍 Inspect Channel Status",
 								Value: "status",
 							},
+						},
+					},
+				},
+			},
+			{
+				Name:        "sweep-inactive",
+				Description: "[Staff Only] Run the 14-day inactivity sweep to temporarily pause Level 2–4 perks for inactive users",
+				Type:        discordgo.ApplicationCommandOptionSubCommand,
+			},
+			{
+				Name:        "post-earn",
+				Description: "[Staff Only] Post the standalone rich 'How to Earn Community Points' embed to a channel",
+				Type:        discordgo.ApplicationCommandOptionSubCommand,
+				Options: []*discordgo.ApplicationCommandOption{
+					{
+						Name:        "channel",
+						Description: "Channel to post the embed in (defaults to the current channel)",
+						Type:        discordgo.ApplicationCommandOptionChannel,
+						Required:    false,
+						ChannelTypes: []discordgo.ChannelType{
+							discordgo.ChannelTypeGuildText,
+							discordgo.ChannelTypeGuildNews,
 						},
 					},
 				},

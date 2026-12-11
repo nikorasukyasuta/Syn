@@ -347,3 +347,36 @@ func (r *PointsRepo) ListAuditLogs(ctx context.Context, guildID, filterUserID st
 	}
 	return out, rows.Err()
 }
+
+// ListInactiveMembers returns all members in the guild who have unlocked Level 2+
+// and whose last activity (both updated_at and last_checkin_date) is older than inactiveBefore.
+func (r *PointsRepo) ListInactiveMembers(ctx context.Context, guildID string, inactiveBefore time.Time) ([]*domain.MemberPoints, error) {
+	cutoffUTC := inactiveBefore.UTC()
+	cutoffDate := cutoffUTC.Format("2006-01-02")
+
+	const query = `
+		SELECT guild_id, user_id, points, highest_level, last_checkin_date, updated_at
+		FROM member_points
+		WHERE guild_id = $1
+		  AND highest_level >= 2
+		  AND updated_at < $2
+		  AND (last_checkin_date IS NULL OR last_checkin_date < $3::date)
+	`
+	rows, err := r.pool.Query(ctx, query, guildID, cutoffUTC, cutoffDate)
+	if err != nil {
+		return nil, fmt.Errorf("querying inactive members for perk sweep: %w", err)
+	}
+	defer rows.Close()
+
+	var list []*domain.MemberPoints
+	for rows.Next() {
+		mp := &domain.MemberPoints{}
+		if err := rows.Scan(
+			&mp.GuildID, &mp.UserID, &mp.Points, &mp.HighestLevel, &mp.LastCheckinDate, &mp.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scanning inactive member row: %w", err)
+		}
+		list = append(list, mp)
+	}
+	return list, rows.Err()
+}
