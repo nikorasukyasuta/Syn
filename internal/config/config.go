@@ -39,6 +39,17 @@ type Config struct {
 	TicketLogChannelID       string // Optional: Channel ID where ticket closures are logged
 	AnnouncementChannelID    string // Optional: Channel ID where bot update announcements are posted
 	HoneypotChannelID        string // Optional: Channel ID for the Honeypot spam trap channel
+	QuoteChannelID           string // Optional: Channel ID for the Questionable Quotes Hall of Fame channel
+	TempVCCreateChannelID    string // Optional: "Create VC" voice channel; joining it spawns a temporary voice channel
+	WelcomeChannelID         string   // Optional: Channel where new members get a welcome message
+	RolesChannelID           string   // Optional: Reaction role (personal roles) channel linked from the welcome message
+	PointsChannelID          string   // Optional: Channel outlining the Kink Utopia Community Points & Level System
+	PointsLogChannelID       string   // Optional: Channel where Community Points audit events are logged
+	Level1RoleID             string   // Optional: Role ID for Level 1 — The Curious (0 pts)
+	Level2RoleID             string   // Optional: Role ID for Level 2 — The Socialite (100 pts)
+	Level3RoleID             string   // Optional: Role ID for Level 3 — The Devoted (300 pts)
+	Level4RoleID             string   // Optional: Role ID for Level 4 — The Inner Circle (600 pts; unlocks temporary lockable VCs)
+	LevelRoleIDs             []string // Optional: Role IDs that unlock temporary VC creation (defaults to Level4RoleID)
 	FiltersDir               string // Optional: Directory holding word filter JSON files (default: "./config/filters")
 	WebPort                  string // Optional: Port for web terms/privacy/health server (default: "8080")
 	WebBaseURL               string // Optional: Base public URL for terms/privacy links (default: "http://localhost:8080")
@@ -141,28 +152,85 @@ func (c *Config) IDVerifyReviewerRoleIDs() []string {
 	return result
 }
 
+// TempVoiceLevelRoleIDs returns the deduplicated list of role IDs that unlock temporary lockable voice channels.
+// Per Kink Utopia Community Levels, Level 4 — The Inner Circle unlocks temporary lockable voice channels
+// (plus any explicitly configured LevelRoleIDs for backward compatibility).
+func (c *Config) TempVoiceLevelRoleIDs() []string {
+	if c == nil {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(id string) {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			return
+		}
+		if _, exists := seen[trimmed]; !exists {
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	add(c.Level4RoleID)
+	for _, id := range c.LevelRoleIDs {
+		add(id)
+	}
+	return out
+}
+
+// AllConfiguredLevelRoleIDs returns all configured Community Level role IDs (Level 1..4 and LevelRoleIDs).
+func (c *Config) AllConfiguredLevelRoleIDs() []string {
+	if c == nil {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{})
+	for _, id := range append([]string{c.Level1RoleID, c.Level2RoleID, c.Level3RoleID, c.Level4RoleID}, c.LevelRoleIDs...) {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := seen[trimmed]; !exists {
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
 // DiscordIDs represents Discord snowflake identifiers and non-secret runtime settings
 // loaded from a dedicated JSON configuration file (e.g., config/discord_ids.json).
 type DiscordIDs struct {
-	Environment         string   `json:"environment,omitempty"`
-	GuildID             string   `json:"guild_id"`
-	VerifiedRoleID      string   `json:"verified_role_id"`
-	IDVerifiedRoleID    string   `json:"id_verified_role_id"`
-	UnverifiedRoleID    string   `json:"unverified_role_id"`
-	JoinAskToDMRoleID   string   `json:"join_ask_to_dm_role_id,omitempty"`
-	AskToDMRoleID       string   `json:"ask_to_dm_role_id,omitempty"`
-	DMsOpenRoleID       string   `json:"dms_open_role_id,omitempty"`
-	DMsClosedRoleID     string   `json:"dms_closed_role_id,omitempty"`
-	SpammerRoleID       string   `json:"spammer_role_id,omitempty"`
-	StaffRoleIDs        []string `json:"staff_role_ids"`
-	ServerHelperRoleIDs []string `json:"server_helper_role_ids,omitempty"`
-	IDCheckerRoleIDs    []string `json:"id_checker_role_ids,omitempty"`
-	IDReviewerRoleIDs   []string `json:"id_reviewer_role_ids,omitempty"`
+	Environment           string   `json:"environment,omitempty"`
+	GuildID               string   `json:"guild_id"`
+	VerifiedRoleID        string   `json:"verified_role_id"`
+	IDVerifiedRoleID      string   `json:"id_verified_role_id"`
+	UnverifiedRoleID      string   `json:"unverified_role_id"`
+	JoinAskToDMRoleID     string   `json:"join_ask_to_dm_role_id,omitempty"`
+	AskToDMRoleID         string   `json:"ask_to_dm_role_id,omitempty"`
+	DMsOpenRoleID         string   `json:"dms_open_role_id,omitempty"`
+	DMsClosedRoleID       string   `json:"dms_closed_role_id,omitempty"`
+	SpammerRoleID         string   `json:"spammer_role_id,omitempty"`
+	StaffRoleIDs          []string `json:"staff_role_ids"`
+	ServerHelperRoleIDs   []string `json:"server_helper_role_ids,omitempty"`
+	IDCheckerRoleIDs      []string `json:"id_checker_role_ids,omitempty"`
+	IDReviewerRoleIDs     []string `json:"id_reviewer_role_ids,omitempty"`
 	TicketCategoryID      string   `json:"ticket_category_id"`
 	TicketLogChannelID    string   `json:"ticket_log_channel_id"`
 	StaffAlertChannelID   string   `json:"staff_alert_channel_id"`
 	AnnouncementChannelID string   `json:"announcement_channel_id,omitempty"`
 	HoneypotChannelID     string   `json:"honeypot_channel_id,omitempty"`
+	QuoteChannelID        string   `json:"quote_channel_id,omitempty"`
+	TempVCCreateChannelID string   `json:"temp_vc_create_channel_id,omitempty"`
+	WelcomeChannelID      string   `json:"welcome_channel_id,omitempty"`
+	RolesChannelID        string   `json:"roles_channel_id,omitempty"`
+	PointsChannelID       string   `json:"points_channel_id,omitempty"`
+	PointsLogChannelID    string   `json:"points_log_channel_id,omitempty"`
+	Level1RoleID          string   `json:"level_1_role_id,omitempty"`
+	Level2RoleID          string   `json:"level_2_role_id,omitempty"`
+	Level3RoleID          string   `json:"level_3_role_id,omitempty"`
+	Level4RoleID          string   `json:"level_4_role_id,omitempty"`
+	LevelRoleIDs          []string `json:"level_role_ids,omitempty"`
 	WebBaseURL            string   `json:"web_base_url,omitempty"`
 
 	// Supports nested structure: "roles": { ... }, "channels": { ... }, "settings": { ... }
@@ -181,6 +249,11 @@ type DiscordIDs struct {
 		HelperRoleIDs       []string `json:"helper_role_ids,omitempty"`
 		IDCheckerRoleIDs    []string `json:"id_checker_role_ids,omitempty"`
 		IDReviewerRoleIDs   []string `json:"id_reviewer_role_ids,omitempty"`
+		Level1RoleID        string   `json:"level_1_role_id,omitempty"`
+		Level2RoleID        string   `json:"level_2_role_id,omitempty"`
+		Level3RoleID        string   `json:"level_3_role_id,omitempty"`
+		Level4RoleID        string   `json:"level_4_role_id,omitempty"`
+		LevelRoleIDs        []string `json:"level_role_ids,omitempty"`
 	} `json:"roles"`
 
 	Channels struct {
@@ -189,6 +262,12 @@ type DiscordIDs struct {
 		StaffAlertChannelID   string `json:"staff_alert_channel_id"`
 		AnnouncementChannelID string `json:"announcement_channel_id,omitempty"`
 		HoneypotChannelID     string `json:"honeypot_channel_id,omitempty"`
+		QuoteChannelID        string `json:"quote_channel_id,omitempty"`
+		TempVCCreateChannelID string `json:"temp_vc_create_channel_id,omitempty"`
+		WelcomeChannelID      string `json:"welcome_channel_id,omitempty"`
+		RolesChannelID        string `json:"roles_channel_id,omitempty"`
+		PointsChannelID       string `json:"points_channel_id,omitempty"`
+		PointsLogChannelID    string `json:"points_log_channel_id,omitempty"`
 	} `json:"channels"`
 
 	Settings struct {
@@ -281,6 +360,39 @@ func LoadDiscordIDsFile(filePath string) (*DiscordIDs, error) {
 	if ids.HoneypotChannelID == "" && ids.Channels.HoneypotChannelID != "" {
 		ids.HoneypotChannelID = ids.Channels.HoneypotChannelID
 	}
+	if ids.QuoteChannelID == "" && ids.Channels.QuoteChannelID != "" {
+		ids.QuoteChannelID = ids.Channels.QuoteChannelID
+	}
+	if ids.TempVCCreateChannelID == "" && ids.Channels.TempVCCreateChannelID != "" {
+		ids.TempVCCreateChannelID = ids.Channels.TempVCCreateChannelID
+	}
+	if len(ids.LevelRoleIDs) == 0 && len(ids.Roles.LevelRoleIDs) > 0 {
+		ids.LevelRoleIDs = ids.Roles.LevelRoleIDs
+	}
+	if ids.Level1RoleID == "" && ids.Roles.Level1RoleID != "" {
+		ids.Level1RoleID = ids.Roles.Level1RoleID
+	}
+	if ids.Level2RoleID == "" && ids.Roles.Level2RoleID != "" {
+		ids.Level2RoleID = ids.Roles.Level2RoleID
+	}
+	if ids.Level3RoleID == "" && ids.Roles.Level3RoleID != "" {
+		ids.Level3RoleID = ids.Roles.Level3RoleID
+	}
+	if ids.Level4RoleID == "" && ids.Roles.Level4RoleID != "" {
+		ids.Level4RoleID = ids.Roles.Level4RoleID
+	}
+	if ids.WelcomeChannelID == "" {
+		ids.WelcomeChannelID = ids.Channels.WelcomeChannelID
+	}
+	if ids.RolesChannelID == "" {
+		ids.RolesChannelID = ids.Channels.RolesChannelID
+	}
+	if ids.PointsChannelID == "" && ids.Channels.PointsChannelID != "" {
+		ids.PointsChannelID = ids.Channels.PointsChannelID
+	}
+	if ids.PointsLogChannelID == "" && ids.Channels.PointsLogChannelID != "" {
+		ids.PointsLogChannelID = ids.Channels.PointsLogChannelID
+	}
 	if ids.WebBaseURL == "" && ids.Settings.WebBaseURL != "" {
 		ids.WebBaseURL = ids.Settings.WebBaseURL
 	}
@@ -369,6 +481,17 @@ func Load() (*Config, error) {
 	staffAlertChan := ""
 	announcementChan := ""
 	honeypotChan := ""
+	quoteChan := ""
+	tempVCCreateChan := ""
+	welcomeChan := ""
+	rolesChan := ""
+	pointsChan := ""
+	pointsLogChan := ""
+	level1Role := ""
+	level2Role := ""
+	level3Role := ""
+	level4Role := ""
+	var levelRoles []string
 
 	if fileIDs != nil {
 		guildID = fileIDs.GuildID
@@ -388,6 +511,17 @@ func Load() (*Config, error) {
 		staffAlertChan = fileIDs.StaffAlertChannelID
 		announcementChan = fileIDs.AnnouncementChannelID
 		honeypotChan = fileIDs.HoneypotChannelID
+		quoteChan = fileIDs.QuoteChannelID
+		tempVCCreateChan = fileIDs.TempVCCreateChannelID
+		welcomeChan = fileIDs.WelcomeChannelID
+		rolesChan = fileIDs.RolesChannelID
+		pointsChan = fileIDs.PointsChannelID
+		pointsLogChan = fileIDs.PointsLogChannelID
+		level1Role = fileIDs.Level1RoleID
+		level2Role = fileIDs.Level2RoleID
+		level3Role = fileIDs.Level3RoleID
+		level4Role = fileIDs.Level4RoleID
+		levelRoles = fileIDs.LevelRoleIDs
 	}
 
 	// 2. Fallback to environment variables if not populated by external IDs file
@@ -488,6 +622,53 @@ func Load() (*Config, error) {
 		honeypotChan = strings.TrimSpace(os.Getenv("DISCORD_HONEYPOT_CHANNEL_ID"))
 		if honeypotChan == "" {
 			honeypotChan = strings.TrimSpace(os.Getenv("HONEYPOT_CHANNEL_ID"))
+		}
+	}
+	if quoteChan == "" {
+		quoteChan = strings.TrimSpace(os.Getenv("DISCORD_QUOTE_CHANNEL_ID"))
+		if quoteChan == "" {
+			quoteChan = strings.TrimSpace(os.Getenv("QUOTE_CHANNEL_ID"))
+		}
+	}
+
+	if tempVCCreateChan == "" {
+		tempVCCreateChan = strings.TrimSpace(os.Getenv("DISCORD_TEMP_VC_CREATE_CHANNEL_ID"))
+	}
+	if welcomeChan == "" {
+		welcomeChan = strings.TrimSpace(os.Getenv("DISCORD_WELCOME_CHANNEL_ID"))
+	}
+	if rolesChan == "" {
+		rolesChan = strings.TrimSpace(os.Getenv("DISCORD_ROLES_CHANNEL_ID"))
+	}
+	if pointsChan == "" {
+		pointsChan = strings.TrimSpace(os.Getenv("DISCORD_POINTS_CHANNEL_ID"))
+		if pointsChan == "" {
+			pointsChan = strings.TrimSpace(os.Getenv("POINTS_CHANNEL_ID"))
+		}
+	}
+	if pointsLogChan == "" {
+		pointsLogChan = strings.TrimSpace(os.Getenv("DISCORD_POINTS_LOG_CHANNEL_ID"))
+		if pointsLogChan == "" {
+			pointsLogChan = strings.TrimSpace(os.Getenv("POINTS_LOG_CHANNEL_ID"))
+		}
+	}
+	if level1Role == "" {
+		level1Role = strings.TrimSpace(os.Getenv("DISCORD_LEVEL_1_ROLE_ID"))
+	}
+	if level2Role == "" {
+		level2Role = strings.TrimSpace(os.Getenv("DISCORD_LEVEL_2_ROLE_ID"))
+	}
+	if level3Role == "" {
+		level3Role = strings.TrimSpace(os.Getenv("DISCORD_LEVEL_3_ROLE_ID"))
+	}
+	if level4Role == "" {
+		level4Role = strings.TrimSpace(os.Getenv("DISCORD_LEVEL_4_ROLE_ID"))
+	}
+	if len(levelRoles) == 0 {
+		for _, r := range strings.Split(os.Getenv("DISCORD_LEVEL_ROLE_IDS"), ",") {
+			if trimmed := strings.TrimSpace(r); trimmed != "" {
+				levelRoles = append(levelRoles, trimmed)
+			}
 		}
 	}
 
@@ -620,6 +801,17 @@ func Load() (*Config, error) {
 		TicketLogChannelID:       ticketLog,
 		AnnouncementChannelID:    announcementChan,
 		HoneypotChannelID:        honeypotChan,
+		QuoteChannelID:           quoteChan,
+		TempVCCreateChannelID:    tempVCCreateChan,
+		WelcomeChannelID:         welcomeChan,
+		RolesChannelID:           rolesChan,
+		PointsChannelID:          pointsChan,
+		PointsLogChannelID:       pointsLogChan,
+		Level1RoleID:             level1Role,
+		Level2RoleID:             level2Role,
+		Level3RoleID:             level3Role,
+		Level4RoleID:             level4Role,
+		LevelRoleIDs:             levelRoles,
 		FiltersDir:               filtersDir,
 		WebPort:                  webPort,
 		WebBaseURL:               webBaseURL,

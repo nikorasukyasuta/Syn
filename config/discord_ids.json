@@ -11,14 +11,24 @@
     "staff_role_ids": ["1560132655180161076","1560515707958202389"],
     "server_helper_role_ids": ["1562245199760203998"],
     "id_checker_role_ids": [],
-    "spammer_role_id": "1567445096767430726"
+    "spammer_role_id": "1567445096767430726",
+    "level_1_role_id": "",
+    "level_2_role_id": "",
+    "level_3_role_id": "",
+    "level_4_role_id": ""
   },
   "channels": {
     "ticket_category_id": "1562256127197057094",
     "ticket_log_channel_id": "1562599674060472390",
     "staff_alert_channel_id": "1562682670549438486",
     "announcement_channel_id": "1560208751699435620",
-    "honeypot_channel_id": "1567456992287531128"
+    "honeypot_channel_id": "1567456992287531128",
+    "quote_channel_id": "",
+    "temp_vc_create_channel_id": "",
+    "welcome_channel_id": "",
+    "roles_channel_id": "",
+    "points_channel_id": "",
+    "points_log_channel_id": ""
   },
   "settings": {
     "safeword_emoji": "🛑",

@@ -160,19 +160,19 @@ if [[ $SKIP_HEALTH -eq 0 ]]; then
 
 	echo "🩺 Waiting for syn_app health check on port ${WEB_PORT}..."
 	healthy=0
+	health_json=""
 	for _ in {1..15}; do
-		if curl -fsS --max-time 2 "http://127.0.0.1:${WEB_PORT}/health" >/dev/null 2>&1; then
+		if health_json=$(curl -fsS --max-time 2 "http://127.0.0.1:${WEB_PORT}/health" 2>/dev/null); then
 			healthy=1
 			break
 		fi
 		sleep 2
 	done
-
 	if [[ $healthy -eq 1 ]]; then
-		health_json=$(curl -fsS --max-time 2 "http://127.0.0.1:${WEB_PORT}/health" 2>/dev/null || echo "{}")
 		echo "✅ Health check passed: ${health_json}"
 	else
-		echo "⚠️  Warning: HTTP /health endpoint did not respond within 30s. Check './scripts/logs/logs.sh --bot'."
+		echo "❌ Error: HTTP /health endpoint did not respond within 30s. Check './scripts/logs/logs.sh --bot'." >&2
+		exit 1
 	fi
 fi
 
@@ -181,4 +181,3 @@ echo "✅ Deployment complete."
 echo "   View live logs:   ./scripts/logs/logs.sh"
 echo "   Check status:     ./scripts/ops/maintenance.sh status"
 echo "================================================================================"
-

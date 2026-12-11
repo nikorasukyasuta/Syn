@@ -13,9 +13,26 @@ import (
 	"syn/internal/config"
 	"syn/internal/discord"
 	"syn/internal/discord/cache"
-	"syn/internal/discord/handlers"
+	"syn/internal/discord/handlers/filter"
+	"syn/internal/discord/handlers/flash"
+	"syn/internal/discord/handlers/health"
+	"syn/internal/discord/handlers/honeypot"
+	"syn/internal/discord/handlers/id_verify"
+	"syn/internal/discord/handlers/legal"
+	"syn/internal/discord/handlers/member"
+	"syn/internal/discord/handlers/points"
+	"syn/internal/discord/handlers/quote"
+	"syn/internal/discord/handlers/reaction_role"
+	"syn/internal/discord/handlers/safeword"
+	"syn/internal/discord/handlers/spoiler_ttl"
+	"syn/internal/discord/handlers/temp_voice"
+	"syn/internal/discord/handlers/template"
+	"syn/internal/discord/handlers/ticket"
+	"syn/internal/discord/handlers/verify"
+	versionhandler "syn/internal/discord/handlers/version"
 	"syn/internal/discord/queue"
 	"syn/internal/discord/syncutil"
+	"syn/internal/domain"
 	"syn/internal/logging"
 	"syn/internal/repository/postgres"
 	"syn/internal/service"
@@ -114,7 +131,7 @@ func main() {
 	cmdQueue := queue.NewCommandQueue(1024, workerCount, logger)
 
 	verifySvc := service.NewVerificationService(verifyRepo, auditRepo, cfg.IDVerifyReviewerRoleIDs(), logger)
-	verifyHandler := handlers.NewVerifyHandler(verifySvc, cfg.VerifiedRoleID, cfg.UnverifiedRoleID, lockMgr, logger)
+	verifyHandler := verify.NewVerifyHandler(verifySvc, cfg.IDVerifiedRoleID, cfg.UnverifiedRoleID, lockMgr, logger)
 
 	assetStore, err := storage.NewLocalAssetStore(cfg.AssetsDir)
 	if err != nil {
@@ -123,9 +140,10 @@ func main() {
 	}
 
 	rrRepo := postgres.NewReactionRoleRepo(dbPool)
-	rrSvc := service.NewReactionRoleService(rrRepo, verifyRepo, auditRepo, assetStore, cfg.TicketStaffRoleIDs(), cfg.VerifiedRoleID, logger)
+	rrSvc := service.NewReactionRoleService(rrRepo, verifyRepo, auditRepo, assetStore, cfg.TicketStaffRoleIDs(), cfg.IDVerifiedRoleID, logger)
 	rrSvc.AddProtectedRoles(cfg.IDVerifiedRoleID, cfg.UnverifiedRoleID, cfg.SpammerRoleID)
-	rrHandler := handlers.NewReactionRoleHandler(rrSvc, logger)
+	rrSvc.AddProtectedRoles(cfg.AllConfiguredLevelRoleIDs()...)
+	rrHandler := reaction_role.NewReactionRoleHandler(rrSvc, logger)
 	rrHandler.SetLockManager(lockMgr)
 	rrHandler.SetDMRoles(cfg.JoinAskToDMRoleID, cfg.AskToDMRoleID, cfg.DMsOpenRoleID, cfg.DMsClosedRoleID)
 
@@ -133,20 +151,21 @@ func main() {
 	resCache := cache.NewResourceCache(logger)
 
 	// Automatic Member Join Handler for granting unverified role and Join "Ask To DM" role
-	memberHandler := handlers.NewMemberJoinHandler(cfg.GuildID, cfg.UnverifiedRoleID, logger)
+	memberHandler := member.NewMemberJoinHandler(cfg.GuildID, cfg.UnverifiedRoleID, logger)
 	memberHandler.SetJoinAskToDMRole(cfg.JoinAskToDMRoleID)
 	memberHandler.SetLockManager(lockMgr)
+	memberHandler.SetWelcome(cfg.WelcomeChannelID, cfg.RolesChannelID, resCache)
 
 	// Safeword / RED Alert Handler
-	safewordHandler := handlers.NewSafewordHandler(cfg, auditRepo, logger)
+	safewordHandler := safeword.NewSafewordHandler(cfg, auditRepo, logger)
 
 	// Support & Verification Ticket System (strictly gated to Server Staff — excludes Server Helpers & ID Checkers)
 	ticketRepo := postgres.NewTicketRepo(dbPool)
 	ticketSvc := service.NewTicketService(ticketRepo, cfg.TicketStaffRoleIDs(), logger)
-	ticketHandler := handlers.NewTicketHandler(ticketSvc, cfg, resCache, logger)
+	ticketHandler := ticket.NewTicketHandler(ticketSvc, cfg, resCache, logger)
 
 	// Health and Infrastructure Diagnostics Handler (Public nominal, Staff deep diagnostics)
-	healthHandler := handlers.NewHealthHandler(cfg.TicketStaffRoleIDs(), dbPool, cmdQueue, lockMgr)
+	healthHandler := health.NewHealthHandler(cfg.TicketStaffRoleIDs(), dbPool, cmdQueue, lockMgr)
 
 	// System Resource Telemetry Cache & Periodic JSONL Metrics Flusher (for graphing & monitoring)
 	telemetryMonitor, err := telemetry.NewMonitor(
@@ -168,7 +187,7 @@ func main() {
 	}
 
 	// Bot Versioning and GitHub Source Tracking Handler
-	versionHandler := handlers.NewVersionHandler(handlers.WithVersionConfig(cfg, logger))
+	versionHandler := versionhandler.NewVersionHandler(versionhandler.WithVersionConfig(cfg, logger))
 
 	// Automated Word Filter and Moderation Warnings
 	warningRepo := postgres.NewWarningRepo(dbPool)
@@ -176,36 +195,68 @@ func main() {
 	if err := filterSvc.LoadAll(cfg.FiltersDir); err != nil {
 		logger.Warn("filter service initial load completed with warning", "error", err, "dir", cfg.FiltersDir)
 	}
-	filterHandler := handlers.NewFilterHandler(filterSvc, ticketSvc, cfg, resCache, logger)
+	filterHandler := filter.NewFilterHandler(filterSvc, ticketSvc, cfg, resCache, logger)
 
 	// Flash and Dash Ephemeral Photo Channels (30-minute default timer)
 	flashRepo := postgres.NewFlashRepo(dbPool)
 	flashSvc := service.NewFlashDashService(flashRepo, cfg.TicketStaffRoleIDs(), logger)
-	flashHandler := handlers.NewFlashHandler(flashSvc, cfg, logger)
+	flashHandler := flash.NewFlashHandler(flashSvc, cfg, logger)
 
 	// User-Configured Spoilered Photo TTL Auto-Deletion (30m to 14d, available to all members)
 	spoilerTTLRepo := postgres.NewSpoilerTTLRepo(dbPool)
 	spoilerTTLSvc := service.NewSpoilerTTLService(spoilerTTLRepo, flashSvc, logger)
-	spoilerTTLHandler := handlers.NewSpoilerTTLHandler(spoilerTTLSvc, cfg, logger)
+	spoilerTTLHandler := spoiler_ttl.NewSpoilerTTLHandler(spoilerTTLSvc, cfg, logger)
 	flashHandler.SetSpoilerTTLService(spoilerTTLSvc)
 
 	// Legal and Privacy Command Handlers
-	legalHandler := handlers.NewLegalHandler(cfg)
+	legalHandler := legal.NewLegalHandler(cfg)
 
 	// Dedicated 18+ ID Verification Flow (accessible to Server Staff, Server Helpers & ID Checkers)
 	idVerifyRepo := postgres.NewIDVerificationRepo(dbPool)
 	idVerifySvc := service.NewIDVerificationService(idVerifyRepo, verifyRepo, auditRepo, cfg.IDVerifyReviewerRoleIDs(), logger)
-	idVerifyHandler := handlers.NewIDVerifyHandler(idVerifySvc, cfg, resCache, lockMgr, logger)
+	idVerifyHandler := id_verify.NewIDVerifyHandler(idVerifySvc, cfg, resCache, lockMgr, logger)
+	verifyHandler.SetWelcomeConfig(resCache, cfg.RolesChannelID)
+	verifyHandler.SetOnTicketComplete(idVerifyHandler.CompletePendingTicketFromVerifyCommand)
+	idVerifyHandler.SetVerifyHandler(verifyHandler)
 
 	// Administrator-Only Server Template Export & Development Server Apply Suite
 	templateSvc := service.NewServerTemplateService(logger)
-	templateHandler := handlers.NewTemplateHandler(templateSvc, cfg, resCache, logger)
+	templateHandler := template.NewTemplateHandler(templateSvc, cfg, resCache, logger)
 
 	// Honeypot Spam-Trap Channel & 3-Day Spammer Quarantine System
 	honeypotRepo := postgres.NewHoneypotRepo(dbPool)
 	honeypotSvc := service.NewHoneypotService(honeypotRepo, auditRepo, logger)
-	honeypotHandler := handlers.NewHoneypotHandler(honeypotSvc, cfg, resCache, lockMgr, logger)
+	honeypotHandler := honeypot.NewHoneypotHandler(honeypotSvc, cfg, resCache, lockMgr, logger)
 	memberHandler.SetHoneypotService(honeypotSvc)
+
+	// Quote Hall of Fame Feature for Questionable Quotes
+	quoteRepo := postgres.NewQuoteRepo(dbPool)
+	quoteSvc := service.NewQuoteService(quoteRepo, auditRepo, logger)
+	quoteHandler := quote.NewQuoteHandler(quoteSvc, cfg, resCache, logger)
+
+	// Level 4 (The Inner Circle) Temporary & Private Lockable Voice Channels (owner-managed, auto-deleted when empty)
+	tempVoiceRepo := postgres.NewTempVoiceRepo(dbPool)
+	tempVoiceSvc := service.NewTempVoiceService(tempVoiceRepo, cfg.TempVoiceLevelRoleIDs(), logger)
+	tempVoiceHandler := temp_voice.NewTempVoiceHandler(tempVoiceSvc, cfg, lockMgr, logger)
+
+	// Kink Utopia — Community Points & Level System (4 levels, automatic daily check-in, staff awards, audit logs)
+	pointsRepo := postgres.NewPointsRepo(dbPool)
+	pointsSvc := service.NewPointsService(pointsRepo, auditRepo, logger)
+	idVerifyGateRole := cfg.IDVerifiedRoleID
+	if idVerifyGateRole == "" {
+		idVerifyGateRole = cfg.VerifiedRoleID
+	}
+	pointsSvc.SetVerificationGate(verifyRepo, idVerifyGateRole)
+	pointsHandler := points.NewPointsHandler(pointsSvc, cfg, resCache, logger)
+	pointsHandler.SetOnRolesRefreshed(func(allLevelRoleIDs []string, level4RoleID string) {
+		rrSvc.AddProtectedRoles(allLevelRoleIDs...)
+		if level4RoleID != "" {
+			tempVoiceSvc.AddLevelRoleIDs(level4RoleID)
+		}
+	})
+	memberHandler.SetPointsService(pointsSvc)
+	verifyHandler.SetPointsService(pointsSvc)
+	idVerifyHandler.SetPointsService(pointsSvc)
 
 	// Public Web Server for Terms, Privacy Policy, Health, and Time-Series Metrics
 	webServer := web.NewServer(cfg.WebPort, logger)
@@ -243,10 +294,36 @@ func main() {
 	bot.SetTemplateHandler(templateHandler)
 	bot.SetSpoilerTTLHandler(spoilerTTLHandler)
 	bot.SetHoneypotHandler(honeypotHandler)
+	bot.SetQuoteHandler(quoteHandler)
+	bot.SetPointsHandler(pointsHandler)
+	if cfg.TempVCCreateChannelID != "" {
+		if !tempVoiceSvc.LevelGateConfigured() {
+			logger.Warn("temp voice enabled without level_4_role_id/level_role_ids; only Server Owners can create temporary voice channels until Level 4 role is resolved")
+		}
+		bot.SetTempVoiceHandler(tempVoiceHandler)
+	}
 
 	// Initialize Honeypot Spam-Trap service before Start so active quarantines are loaded prior to member sweep
 	if err := honeypotSvc.Init(ctx, bot.Session(), cfg.GuildID, cfg.HoneypotChannelID, cfg.SpammerRoleID); err != nil {
 		logger.Warn("failed to initialize honeypot service", "error", err)
+	}
+
+	// Initialize Quote Hall of Fame service (restores winning custom status presence and begins weekly rollover worker)
+	if err := quoteSvc.Init(ctx, bot.Session(), cfg.GuildID, cfg.QuoteChannelID); err != nil {
+		logger.Warn("failed to initialize quote hall of fame service", "error", err)
+	}
+
+	// Initialize Community Points & Level service
+	if err := pointsSvc.Init(ctx, bot.Session(), domain.PointsConfig{
+		GuildID:      cfg.GuildID,
+		ChannelID:    cfg.PointsChannelID,
+		LogChannelID: cfg.PointsLogChannelID,
+		Level1RoleID: cfg.Level1RoleID,
+		Level2RoleID: cfg.Level2RoleID,
+		Level3RoleID: cfg.Level3RoleID,
+		Level4RoleID: cfg.Level4RoleID,
+	}); err != nil {
+		logger.Warn("failed to initialize community points service", "error", err)
 	}
 
 	// 5. Start the Bot
@@ -263,6 +340,13 @@ func main() {
 	// Initialize Spoilered Photo TTL service (warm load user TTLs and resume pending deletion timers)
 	if err := spoilerTTLSvc.Init(ctx, bot.Session(), cfg.GuildID); err != nil {
 		logger.Warn("failed to initialize spoiler ttl service", "error", err)
+	}
+
+	// Restore temporary voice channels and start the empty-channel cleanup sweep
+	if cfg.TempVCCreateChannelID != "" {
+		if err := tempVoiceHandler.Init(ctx, bot.Session(), cfg.GuildID); err != nil {
+			logger.Warn("failed to initialize temporary voice channels", "error", err)
+		}
 	}
 
 	// Automatically provision or sync the read-only Ticket Creation Hub channel and its per-type posts.
@@ -303,6 +387,30 @@ func main() {
 			rrSvc.AddProtectedRoles(roleID)
 			logger.Info("honeypot spam trap synchronized", "channel_id", chID, "spammer_role_id", roleID)
 		}
+	}()
+
+	// Automatically synchronize Kink Utopia Level 1–4 roles and post/update the Community Points & Level guide
+	// when a guide channel is configured or discovered, then start the 14-day perk maintenance sweep worker.
+	go func() {
+		ptsCtx, ptsCancel := context.WithTimeout(ctx, 20*time.Second)
+		defer ptsCancel()
+		if chID, msgID, err := pointsHandler.EnsurePointsSetup(ptsCtx, bot.Session(), cfg.GuildID, "", "", true); err != nil {
+			if err != domain.ErrPointsChannelNotConfigured {
+				logger.Warn("failed to auto-sync community points & level system on startup", "error", err)
+			}
+		} else {
+			logger.Info("community points & level system synchronized", "channel_id", chID, "guide_message_id", msgID)
+		}
+
+		sweepCtx, sweepCancel := context.WithTimeout(ctx, 2*time.Minute)
+		if paused, err := pointsSvc.SweepInactiveMemberPerks(sweepCtx, cfg.GuildID); err != nil {
+			logger.Warn("startup 14-day community points inactivity sweep failed", "error", err)
+		} else if paused > 0 {
+			logger.Info("startup 14-day community points inactivity sweep completed", "paused_members", paused)
+		}
+		sweepCancel()
+
+		pointsSvc.StartInactivitySweepWorker(ctx, cfg.GuildID, 6*time.Hour)
 	}()
 
 	// 6. Block until OS termination signal (Docker stop / EC2 reboot)

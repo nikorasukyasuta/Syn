@@ -7,9 +7,9 @@ import (
 
 // Current version and source repository constants.
 const (
-	CurrentVersion   = "v1.3.0"
+	CurrentVersion   = "v1.4.0"
 	GitRepositoryURL = "https://github.com/nikorasukyasuta/Syn"
-	ReleaseDate      = "2026-11-04"
+	ReleaseDate      = "2026-12-10"
 )
 
 // Release represents a version milestone with date and feature highlights.
@@ -21,6 +21,19 @@ type Release struct {
 
 // History contains the chronological release log for the Syn bot.
 var History = []Release{
+	{
+		Version: "v1.4.0",
+		Date:    "2026-12-10",
+		Changes: []string{
+			"Kink Utopia Community Points & Level System (Levels 1–4) with automatic 5-pt daily check-ins (40+ char messages), stacked level roles & leaderboard (/points)",
+			"Rich 'How to Earn Community Points' embed via /points earn, /points-staff post-earn, and the interactive guide button",
+			"14-day activity window for Level 2–4 perks (pauses roles while inactive, preserves points, and auto-restores on your next activity)",
+			"NSFW & Gallery Channel Level 2 Lock (/nsfw-channel) requiring Level 2 — The Socialite (100+ pts) and 18+ ID Verification",
+			"Level 4 (The Inner Circle) Temporary Lockable Voice Channels (/vc) with room controls, join requests & auto-cleanup",
+			"Quote Hall of Fame (/quote & message context menu) with community voting and weekly winning quote bot status",
+			"Unified 18+ ID Verification ticket flow with a post-verification welcome in #general linking #more-kink-roles and #about-me",
+		},
+	},
 	{
 		Version: "v1.3.0",
 		Date:    "2026-11-04",
