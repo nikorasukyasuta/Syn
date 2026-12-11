@@ -41,7 +41,7 @@ func OwnerThreadCommandDefinition() *discordgo.ApplicationCommand {
 
 	return &discordgo.ApplicationCommand{
 		Name:                     "owner-thread",
-		Description:              "[Owners Only] Create and manage temporary private text threads with specified users for ticket issues",
+		Description:              "[Owners Only] Create and manage temporary private text threads for ticket issues",
 		DefaultMemberPermissions: &defaultPerms,
 		DMPermission:             &dmPermission,
 		Options: []*discordgo.ApplicationCommandOption{

@@ -56,8 +56,9 @@ func PointsCommandDefinition() *discordgo.ApplicationCommand {
 }
 
 // PointsStaffCommandDefinition returns the Server Staff-only /points-staff slash command specification.
+// DefaultMemberPermissions is intentionally nil so Server Staff roles without the Discord Administrator
+// permission bit can see and invoke the command; Server Staff RBAC is strictly enforced by Bot middleware.
 func PointsStaffCommandDefinition() *discordgo.ApplicationCommand {
-	var defaultPerms int64 = 0
 	dmPermission := false
 
 	var activityChoices []*discordgo.ApplicationCommandOptionChoice
@@ -75,10 +76,9 @@ func PointsStaffCommandDefinition() *discordgo.ApplicationCommand {
 	maxExceptional := float64(25)
 
 	return &discordgo.ApplicationCommand{
-		Name:                     "points-staff",
-		Description:              "[Staff Only] Award or adjust Kink Utopia Community Points, view audit logs, and setup guide channel",
-		DefaultMemberPermissions: &defaultPerms,
-		DMPermission:             &dmPermission,
+		Name:         "points-staff",
+		Description:  "[Staff Only] Award or adjust Community Points, view audit logs, and manage guide channel",
+		DMPermission: &dmPermission,
 		Options: []*discordgo.ApplicationCommandOption{
 			{
 				Name:        "award",
@@ -224,7 +224,7 @@ func PointsStaffCommandDefinition() *discordgo.ApplicationCommand {
 			},
 			{
 				Name:        "sweep-inactive",
-				Description: "[Staff Only] Run the 14-day inactivity sweep to temporarily pause Level 2–4 perks for inactive users",
+				Description: "[Staff Only] Run the 14-day inactivity sweep to pause Level 2–4 perks for inactive users",
 				Type:        discordgo.ApplicationCommandOptionSubCommand,
 			},
 			{
@@ -251,7 +251,6 @@ func PointsStaffCommandDefinition() *discordgo.ApplicationCommand {
 // NSFWChannelCommandDefinition returns the dedicated Server Staff-only /nsfw-channel slash command
 // for marking channels as 18+ NSFW/Gallery channels locked behind Level 2 (The Socialite).
 func NSFWChannelCommandDefinition() *discordgo.ApplicationCommand {
-	var defaultPerms int64 = 0
 	dmPermission := false
 
 	targetChannelOption := &discordgo.ApplicationCommandOption{
@@ -267,10 +266,9 @@ func NSFWChannelCommandDefinition() *discordgo.ApplicationCommand {
 	}
 
 	return &discordgo.ApplicationCommand{
-		Name:                     "nsfw-channel",
-		Description:              "[Staff Only] Mark or manage 18+ NSFW & gallery channels locked behind Level 2 (The Socialite)",
-		DefaultMemberPermissions: &defaultPerms,
-		DMPermission:             &dmPermission,
+		Name:         "nsfw-channel",
+		Description:  "[Staff Only] Mark or manage 18+ NSFW & gallery channels locked behind Level 2 (The Socialite)",
+		DMPermission: &dmPermission,
 		Options: []*discordgo.ApplicationCommandOption{
 			{
 				Name:        "lock",
