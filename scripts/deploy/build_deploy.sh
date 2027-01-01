@@ -105,6 +105,15 @@ fi
 # 2. Ensure required host directories exist prior to build/mount
 mkdir -p logs assets/panels assets/challenges/january config/filters backups
 
+# If challenge photos were placed in ./app/assets/challenges or ../assets/challenges on EC2,
+# sync them into ./assets/challenges (which docker-compose mounts to /app/assets/challenges).
+if [[ -d "app/assets/challenges" ]]; then
+	cp -rn app/assets/challenges/. assets/challenges/ 2>/dev/null || cp -r app/assets/challenges/. assets/challenges/ || true
+fi
+if [[ -d "../assets/challenges" ]]; then
+	cp -rn ../assets/challenges/. assets/challenges/ 2>/dev/null || cp -r ../assets/challenges/. assets/challenges/ || true
+fi
+
 # Guard: Prevent accidental deployment of 'development' mode on EC2 production stack
 if [[ -f .env ]]; then
 	configured_env=$(grep -E '^(APP_ENV|SYN_ENV)=' .env | tail -n 1 | cut -d '=' -f2- | tr -d "\"' " | tr '[:upper:]' '[:lower:]' || true)

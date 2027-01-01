@@ -165,6 +165,17 @@ func (m *memChallengeRepo) MarkDayPosted(_ context.Context, challengeID string, 
 	d.PostedAt = &postedAt
 	return nil
 }
+func (m *memChallengeRepo) ForceMarkDayPosted(_ context.Context, challengeID string, dayNum int, msgID string, postedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.days[challengeID][dayNum]
+	if !ok {
+		return domain.ErrChallengeDayNotFound
+	}
+	d.PromptMessageID = msgID
+	d.PostedAt = &postedAt
+	return nil
+}
 func (m *memChallengeRepo) CreateSubmission(_ context.Context, sub *domain.TaskingChallengeSubmission) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -854,5 +865,108 @@ func TestChallengeHandler_UtopiaAscendantChallengeZoneAndPartialPhotos(t *testin
 	}
 	if !strings.Contains(postedForumTitles[2], "Third Task") {
 		t.Errorf("expected Day 3 post to auto-extract title 'Third Task', got %s", postedForumTitles[2])
+	}
+}
+
+func TestChallengeHandler_FallbackPathDiscoveryAndRepostDay1(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	repo := newMemChallengeRepo()
+	tmpDir := t.TempDir()
+
+	// Simulate challenge configured with a wrong relative AssetsDir ("app/assets/challenges/january")
+	// while the actual mounted directory is baseAssetsDir/january.
+	svc := service.NewChallengeService(repo, nil, nil, []string{"role_staff"}, tmpDir, logger)
+	cfg := &config.Config{GuildID: "guild_repost"}
+	h := challenge.NewChallengeHandler(svc, cfg, cache.NewResourceCache(logger), logger)
+
+	ch, days, err := svc.SetupChallenge(ctx, service.ChallengeSetupParams{
+		GuildID:              "guild_repost",
+		PromptsChannelID:     "forum_jan_repost",
+		SubmissionsChannelID: "ch_challenge_zone",
+		CompletionRoleID:     "role_utopia",
+		AssetsDir:            filepath.Join(tmpDir, "wrong_app_prefix/assets/challenges/january"),
+		ActorID:              "staff_1",
+	})
+	if err != nil {
+		t.Fatalf("SetupChallenge failed: %v", err)
+	}
+
+	var mu sync.Mutex
+	var deletedOldThread bool
+	var repostedWithPhoto bool
+
+	s, _ := discordgo.New("Bot mock-token")
+	s.Client.Transport = common.MockRoundTripper(func(req *http.Request) (*http.Response, error) {
+		path := req.URL.Path
+		bodyBytes, _ := io.ReadAll(req.Body)
+		bodyStr := string(bodyBytes)
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		switch {
+		case req.Method == http.MethodGet && strings.HasSuffix(path, "/channels/forum_jan_repost"):
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"id":"forum_jan_repost","name":"january-challange","type":15,"available_tags":[]}`)),
+				Header:     make(http.Header),
+			}, nil
+		case req.Method == http.MethodDelete && strings.HasSuffix(path, "/channels/old_broken_day1_thread"):
+			deletedOldThread = true
+		case req.Method == http.MethodPost && strings.HasSuffix(path, "/channels/forum_jan_repost/threads"):
+			if strings.Contains(bodyStr, "01_-_Behind_the_Identity.png") && strings.Contains(bodyStr, "Behind the Identity") {
+				repostedWithPhoto = true
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"id":"new_day1_thread","parent_id":"forum_jan_repost","type":11}`)),
+				Header:     make(http.Header),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"id":"ok"}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+
+	// 1. Attempting to post Day 1 while photo is missing returns ErrChallengeDayPhotoMissing (never posts blank!)
+	if _, err := h.PostDayPrompt(ctx, s, ch, days[0]); err == nil {
+		t.Fatal("expected ErrChallengeDayPhotoMissing when Day 1 photo does not exist yet")
+	}
+
+	// 2. Simulate an existing broken Day 1 post in DB ("old_broken_day1_thread")
+	_ = svc.ForceMarkDayPosted(ctx, ch.ID, 1, "old_broken_day1_thread")
+	day1, _ := svc.GetDayByNumber(ctx, ch.ID, 1)
+
+	// Repost while photo is STILL missing must NOT delete old_broken_day1_thread!
+	if _, err := h.RepostDayPrompt(ctx, s, ch, day1, true); err == nil {
+		t.Fatal("expected RepostDayPrompt to fail safely while photo is missing")
+	}
+	if deletedOldThread {
+		t.Fatal("must not delete previous thread before confirming replacement photo exists")
+	}
+
+	// 3. Place 01_-_Behind_the_Identity.png into baseAssetsDir/january (fallback candidate dir!)
+	realJanDir := filepath.Join(tmpDir, "january")
+	_ = os.MkdirAll(realJanDir, 0o755)
+	_ = os.WriteFile(filepath.Join(realJanDir, "01_-_Behind_the_Identity.png"), []byte("png-bytes"), 0o644)
+
+	// 4. Run RepostDayPrompt -> discovers photo via fallback dir, deletes old_broken_day1_thread, posts new Day 1 with photo & title!
+	newThreadID, err := h.RepostDayPrompt(ctx, s, ch, day1, true)
+	if err != nil {
+		t.Fatalf("RepostDayPrompt failed: %v", err)
+	}
+	if newThreadID != "new_day1_thread" {
+		t.Fatalf("expected new_day1_thread, got %q", newThreadID)
+	}
+	if !deletedOldThread {
+		t.Error("expected old broken Day 1 forum post to be deleted on repost")
+	}
+	if !repostedWithPhoto {
+		t.Error("expected reposted Day 1 forum post to contain 01_-_Behind_the_Identity.png and title 'Behind the Identity'")
 	}
 }

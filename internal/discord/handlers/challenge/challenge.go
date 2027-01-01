@@ -161,6 +161,29 @@ func (h *ChallengeHandler) PostDayPrompt(
 	ch *domain.TaskingChallenge,
 	day *domain.TaskingChallengeDay,
 ) (string, error) {
+	return h.postDayPromptInternal(ctx, s, ch, day, false, false)
+}
+
+// RepostDayPrompt re-scans disk for newly added photos, verifies the day's photo is present,
+// optionally deletes the previous prompt post/thread, and publishes a fresh Day prompt with its photo.
+func (h *ChallengeHandler) RepostDayPrompt(
+	ctx context.Context,
+	s *discordgo.Session,
+	ch *domain.TaskingChallenge,
+	day *domain.TaskingChallengeDay,
+	deletePrevious bool,
+) (string, error) {
+	return h.postDayPromptInternal(ctx, s, ch, day, true, deletePrevious)
+}
+
+func (h *ChallengeHandler) postDayPromptInternal(
+	ctx context.Context,
+	s *discordgo.Session,
+	ch *domain.TaskingChallenge,
+	day *domain.TaskingChallengeDay,
+	forceRepost bool,
+	deletePrevious bool,
+) (string, error) {
 	if s == nil || ch == nil || day == nil {
 		return "", domain.ErrChallengeDayNotFound
 	}
@@ -168,17 +191,53 @@ func (h *ChallengeHandler) PostDayPrompt(
 	h.postMu.Lock()
 	defer h.postMu.Unlock()
 
+	// Sync any newly added disk photos first so titles/paths are fresh
+	if syncedCh, _, _, syncErr := h.svc.SyncDiscoveredPhotos(ctx, ch.GuildID); syncErr == nil && syncedCh != nil {
+		ch = syncedCh
+	}
+
 	// Re-check latest DB row under lock before posting
 	fresh, err := h.svc.GetDayByNumber(ctx, ch.ID, day.DayNumber)
 	if err == nil && fresh != nil {
 		day = fresh
 	}
-	if day.PostedAt != nil {
+	if !forceRepost && day.PostedAt != nil {
 		return day.PromptMessageID, domain.ErrChallengeDayAlreadyPosted
 	}
 
 	now := time.Now().UTC()
 	localPath, imageURL := h.svc.ResolveDayImage(ch, day)
+	if localPath == "" && imageURL == "" {
+		return "", domain.ErrChallengeDayPhotoMissing
+	}
+
+	var rawBytes []byte
+	if localPath != "" {
+		var readErr error
+		rawBytes, readErr = os.ReadFile(localPath)
+		if readErr != nil {
+			h.logger.Warn("failed reading local challenge day image",
+				"path", localPath, "day", day.DayNumber, "error", readErr)
+			if imageURL == "" {
+				return "", fmt.Errorf("%w: could not read %s: %v", domain.ErrChallengeDayPhotoMissing, localPath, readErr)
+			}
+		}
+	}
+
+	// Only delete the previous post AFTER confirming we have a readable photo ready to replace it!
+	if forceRepost && deletePrevious && day.PromptMessageID != "" {
+		if h.isForumChannel(s, ch.PromptsChannelID) {
+			if _, delErr := s.ChannelDelete(day.PromptMessageID); delErr != nil {
+				h.logger.Warn("could not delete previous day forum post before repost",
+					"thread_id", day.PromptMessageID, "day", day.DayNumber, "error", delErr)
+			}
+		} else {
+			if delErr := s.ChannelMessageDelete(ch.PromptsChannelID, day.PromptMessageID); delErr != nil {
+				h.logger.Warn("could not delete previous day prompt message before repost",
+					"channel_id", ch.PromptsChannelID, "message_id", day.PromptMessageID, "error", delErr)
+			}
+		}
+	}
 
 	// Automatically pick up a human-readable title from filenames like "01_-_Behind_the_Identity.png"
 	dayCopy := *day
@@ -187,24 +246,18 @@ func (h *ChallengeHandler) PostDayPrompt(
 
 	submissionsIsForum := h.isForumChannel(s, ch.SubmissionsChannelID)
 	var msgSend *discordgo.MessageSend
-	if localPath != "" {
-		rawBytes, readErr := os.ReadFile(localPath)
-		if readErr != nil {
-			h.logger.Warn("failed reading local challenge day image; posting without attachment",
-				"path", localPath, "day", day.DayNumber, "error", readErr)
-		} else {
-			filename := filepath.Base(localPath)
-			embed := BuildDailyPromptEmbed(ch, day, filename, "", now, submissionsIsForum)
-			msgSend = &discordgo.MessageSend{
-				Content: fmt.Sprintf("🔔 **%s — Day %d** is now live! Daily Code: **`%s`**", ch.Title, day.DayNumber, day.Code),
-				Embeds:  []*discordgo.MessageEmbed{embed},
-				Files: []*discordgo.File{
-					{
-						Name:   filename,
-						Reader: bytes.NewReader(rawBytes),
-					},
+	if len(rawBytes) > 0 {
+		filename := filepath.Base(localPath)
+		embed := BuildDailyPromptEmbed(ch, day, filename, "", now, submissionsIsForum)
+		msgSend = &discordgo.MessageSend{
+			Content: fmt.Sprintf("🔔 **%s — Day %d** is now live! Daily Code: **`%s`**", ch.Title, day.DayNumber, day.Code),
+			Embeds:  []*discordgo.MessageEmbed{embed},
+			Files: []*discordgo.File{
+				{
+					Name:   filename,
+					Reader: bytes.NewReader(rawBytes),
 				},
-			}
+			},
 		}
 	}
 
@@ -251,8 +304,14 @@ func (h *ChallengeHandler) PostDayPrompt(
 		}
 	}
 
-	if err := h.svc.MarkDayPosted(ctx, ch.ID, day.DayNumber, msgID); err != nil {
-		return msgID, err
+	if forceRepost {
+		if err := h.svc.ForceMarkDayPosted(ctx, ch.ID, day.DayNumber, msgID); err != nil {
+			return msgID, err
+		}
+	} else {
+		if err := h.svc.MarkDayPosted(ctx, ch.ID, day.DayNumber, msgID); err != nil {
+			return msgID, err
+		}
 	}
 
 	h.logger.Info("posted daily tasking challenge prompt",

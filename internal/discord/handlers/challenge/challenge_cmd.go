@@ -204,6 +204,33 @@ func ChallengeStaffCommandDefinition() *discordgo.ApplicationCommand {
 						MaxValue:    maxDay,
 						Required:    false,
 					},
+					{
+						Name:        "repost",
+						Description: "Set true to delete & repost an already-posted day (e.g. after fixing its photo)",
+						Type:        discordgo.ApplicationCommandOptionBoolean,
+						Required:    false,
+					},
+				},
+			},
+			{
+				Name:        "repost",
+				Description: "Delete an already-posted day prompt and repost it fresh with its discovered photo",
+				Type:        discordgo.ApplicationCommandOptionSubCommand,
+				Options: []*discordgo.ApplicationCommandOption{
+					{
+						Name:        "day",
+						Description: "Challenge day number to repost (e.g. 1)",
+						Type:        discordgo.ApplicationCommandOptionInteger,
+						MinValue:    &minDay,
+						MaxValue:    maxDay,
+						Required:    true,
+					},
+					{
+						Name:        "delete_previous",
+						Description: "Delete the previous Day post/thread first (default: true)",
+						Type:        discordgo.ApplicationCommandOptionBoolean,
+						Required:    false,
+					},
 				},
 			},
 			{

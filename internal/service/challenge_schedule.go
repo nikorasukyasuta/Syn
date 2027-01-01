@@ -142,3 +142,11 @@ func (s *ChallengeService) MarkDayPosted(ctx context.Context, challengeID string
 	}
 	return s.repo.MarkDayPosted(ctx, challengeID, dayNum, promptMessageID, s.nowUTC())
 }
+
+// ForceMarkDayPosted updates prompt_message_id and posted_at when Staff explicitly reposts a day.
+func (s *ChallengeService) ForceMarkDayPosted(ctx context.Context, challengeID string, dayNum int, promptMessageID string) error {
+	if s.repo == nil {
+		return domain.ErrChallengeNotFound
+	}
+	return s.repo.ForceMarkDayPosted(ctx, challengeID, dayNum, promptMessageID, s.nowUTC())
+}

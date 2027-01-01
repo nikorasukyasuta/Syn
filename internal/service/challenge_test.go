@@ -220,6 +220,19 @@ func (m *mockChallengeRepo) MarkDayPosted(_ context.Context, challengeID string,
 	return nil
 }
 
+func (m *mockChallengeRepo) ForceMarkDayPosted(_ context.Context, challengeID string, dayNum int, promptMsgID string, postedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.days[challengeID][dayNum]
+	if !ok {
+		return domain.ErrChallengeDayNotFound
+	}
+	t := postedAt
+	d.PromptMessageID = promptMsgID
+	d.PostedAt = &t
+	return nil
+}
+
 func (m *mockChallengeRepo) CreateSubmission(_ context.Context, sub *domain.TaskingChallengeSubmission) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

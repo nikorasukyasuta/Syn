@@ -323,6 +323,23 @@ func (r *ChallengeRepo) MarkDayPosted(ctx context.Context, challengeID string, d
 	return nil
 }
 
+// ForceMarkDayPosted updates prompt_message_id and posted_at even if the day was previously posted (used on staff repost).
+func (r *ChallengeRepo) ForceMarkDayPosted(ctx context.Context, challengeID string, dayNum int, promptMessageID string, postedAt time.Time) error {
+	const query = `
+		UPDATE tasking_challenge_days
+		SET prompt_message_id = $3, posted_at = $4
+		WHERE challenge_id = $1::uuid AND day_number = $2
+	`
+	tag, err := r.pool.Exec(ctx, query, challengeID, dayNum, promptMessageID, postedAt)
+	if err != nil {
+		return fmt.Errorf("force-marking challenge day posted: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrChallengeDayNotFound
+	}
+	return nil
+}
+
 func (r *ChallengeRepo) CreateSubmission(ctx context.Context, sub *domain.TaskingChallengeSubmission) error {
 	const query = `
 		INSERT INTO tasking_challenge_submissions (

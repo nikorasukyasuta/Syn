@@ -106,6 +106,8 @@ func (h *ChallengeHandler) HandleChallengeStaffCommand(s *discordgo.Session, i *
 		h.handleStaffSetDay(s, i, cmdData, subCmd)
 	case "post-now":
 		h.handleStaffPostNow(s, i, subCmd)
+	case "repost":
+		h.handleStaffRepost(s, i, subCmd)
 	case "post-guide":
 		h.handleStaffPostGuide(s, i)
 	case "sync-photos":
@@ -397,7 +399,14 @@ func (h *ChallengeHandler) handleStaffStart(
 	if postDay1Now {
 		if day1, dErr := h.svc.GetDayByNumber(ctx, ch.ID, 1); dErr == nil && day1 != nil && day1.PostedAt == nil {
 			if _, pErr := h.PostDayPrompt(ctx, s, ch, day1); pErr != nil {
-				extra = fmt.Sprintf("⚠️ Schedule started, but posting Day 1 now failed: %v", pErr)
+				if errors.Is(pErr, domain.ErrChallengeDayPhotoMissing) {
+					extra = fmt.Sprintf(
+						"📸 **Waiting on Day 1 Photo:** Schedule is active, and Day 1 was held back so it wouldn't post blank! Place `01_-_...png` in `%s` on the server (or upload via `/challenge-staff set-day day:1 image:...`) and it will auto-post within 30 seconds.",
+						ch.AssetsDir,
+					)
+				} else {
+					extra = fmt.Sprintf("⚠️ Schedule started, but posting Day 1 now failed: %v", pErr)
+				}
 			} else {
 				day2Time, _ := h.svc.ScheduledTimeForDay(ch, 2)
 				extra = fmt.Sprintf("✅ **Day 1 posted immediately** to <#%s>! Day 2 will post <t:%d:F>.", ch.PromptsChannelID, day2Time.Unix())
@@ -500,6 +509,10 @@ func (h *ChallengeHandler) handleStaffPostNow(
 ) {
 	h.deferEphemeral(s, i)
 	opts := common.OptionsToMap(subCmd.Options)
+	repost := false
+	if opt := opts["repost"]; opt != nil {
+		repost = opt.BoolValue()
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -524,12 +537,88 @@ func (h *ChallengeHandler) handleStaffPostNow(
 		return
 	}
 
-	if _, err := h.PostDayPrompt(ctx, s, ch, day); err != nil {
-		h.finishDeferredEphemeral(s, i, fmt.Sprintf("❌ Could not post Day %d: %v", day.DayNumber, err))
+	var postErr error
+	if repost {
+		_, postErr = h.RepostDayPrompt(ctx, s, ch, day, true)
+	} else {
+		_, postErr = h.PostDayPrompt(ctx, s, ch, day)
+	}
+	if postErr != nil {
+		if errors.Is(postErr, domain.ErrChallengeDayPhotoMissing) {
+			h.finishDeferredEphemeral(s, i, fmt.Sprintf(
+				"❌ No photo found yet for **Day %d** in `%s` (on EC2 host: `<repo>/assets/challenges/%s/`). Upload it there or run `/challenge-staff set-day day:%d image:<file>` first!",
+				day.DayNumber, ch.AssetsDir, ch.Slug, day.DayNumber,
+			))
+			return
+		}
+		if errors.Is(postErr, domain.ErrChallengeDayAlreadyPosted) {
+			h.finishDeferredEphemeral(s, i, fmt.Sprintf(
+				"ℹ️ **Day %d** was already posted. To replace it with an updated photo, run `/challenge-staff repost day:%d`!",
+				day.DayNumber, day.DayNumber,
+			))
+			return
+		}
+		h.finishDeferredEphemeral(s, i, fmt.Sprintf("❌ Could not post Day %d: %v", day.DayNumber, postErr))
 		return
 	}
 
+	if repost {
+		h.finishDeferredEphemeral(s, i, fmt.Sprintf("🔄 Reposted **Day %d (`%s`)** with its photo to <#%s>!", day.DayNumber, day.Code, ch.PromptsChannelID))
+		return
+	}
 	h.finishDeferredEphemeral(s, i, fmt.Sprintf("✅ Posted **Day %d (`%s`)** to <#%s>!", day.DayNumber, day.Code, ch.PromptsChannelID))
+}
+
+func (h *ChallengeHandler) handleStaffRepost(
+	s *discordgo.Session,
+	i *discordgo.InteractionCreate,
+	subCmd *discordgo.ApplicationCommandInteractionDataOption,
+) {
+	h.deferEphemeral(s, i)
+	opts := common.OptionsToMap(subCmd.Options)
+
+	dayNum := 1
+	if opt := opts["day"]; opt != nil {
+		dayNum = int(opt.IntValue())
+	}
+	deletePrev := true
+	if opt := opts["delete_previous"]; opt != nil {
+		deletePrev = opt.BoolValue()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	guildID := h.resolveGuildID(i.GuildID)
+	ch, err := h.svc.GetChallenge(ctx, guildID)
+	if err != nil {
+		h.finishDeferredEphemeral(s, i, fmt.Sprintf("❌ %v", err))
+		return
+	}
+	day, err := h.svc.GetDayByNumber(ctx, ch.ID, dayNum)
+	if err != nil {
+		h.finishDeferredEphemeral(s, i, fmt.Sprintf("❌ %v", err))
+		return
+	}
+
+	if _, err := h.RepostDayPrompt(ctx, s, ch, day, deletePrev); err != nil {
+		if errors.Is(err, domain.ErrChallengeDayPhotoMissing) {
+			h.finishDeferredEphemeral(s, i, fmt.Sprintf(
+				"❌ Still could not find a photo for **Day %d** in `%s` (on EC2 host: `<repo>/assets/challenges/%s/`). Move the photo there or run `/challenge-staff set-day day:%d image:<file>`, then re-run `/challenge-staff repost day:%d`! *(Your previous post was NOT deleted.)*",
+				dayNum, ch.AssetsDir, ch.Slug, dayNum, dayNum,
+			))
+			return
+		}
+		h.finishDeferredEphemeral(s, i, fmt.Sprintf("❌ Failed reposting Day %d: %v", dayNum, err))
+		return
+	}
+
+	freshDay, _ := h.svc.GetDayByNumber(ctx, ch.ID, dayNum)
+	title := h.svc.ResolveDayTitle(ch, freshDay)
+	h.finishDeferredEphemeral(s, i, fmt.Sprintf(
+		"✅ Reposted **Day %d (`%s`) — %s** with its photo to <#%s>!",
+		dayNum, day.Code, title, ch.PromptsChannelID,
+	))
 }
 
 func (h *ChallengeHandler) handleStaffPostGuide(s *discordgo.Session, i *discordgo.InteractionCreate) {

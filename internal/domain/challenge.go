@@ -169,6 +169,7 @@ type TaskingChallengeRepository interface {
 	GetDayByNumber(ctx context.Context, challengeID string, dayNum int) (*TaskingChallengeDay, error)
 	GetDayByCode(ctx context.Context, challengeID, code string) (*TaskingChallengeDay, error)
 	MarkDayPosted(ctx context.Context, challengeID string, dayNum int, promptMessageID string, postedAt time.Time) error
+	ForceMarkDayPosted(ctx context.Context, challengeID string, dayNum int, promptMessageID string, postedAt time.Time) error
 
 	CreateSubmission(ctx context.Context, sub *TaskingChallengeSubmission) error
 	UpdateSubmissionThreadAndReview(ctx context.Context, submissionID, threadID, reviewMessageID string) error

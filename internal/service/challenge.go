@@ -149,11 +149,11 @@ func (s *ChallengeService) SetupChallenge(ctx context.Context, params ChallengeS
 	if codePrefix == "" {
 		codePrefix = domain.DefaultChallengeCodePrefix
 	}
-	assetsDir := strings.TrimSpace(params.AssetsDir)
+	assetsDir := normalizeChallengeAssetsDir(params.AssetsDir)
 	if assetsDir == "" {
-		assetsDir = filepath.Join(s.baseAssetsDir, slug)
+		assetsDir = normalizeChallengeAssetsDir(filepath.Join(s.baseAssetsDir, slug))
 	}
-	// Ensure the server photo directory exists so staff can drop day01..day30 images directly into it.
+	// Ensure the server photo directory exists so staff can drop day01..day31 images directly into it.
 	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
 		s.logger.Warn("could not pre-create challenge assets directory", "dir", assetsDir, "error", err)
 	}
@@ -187,7 +187,7 @@ func (s *ChallengeService) SetupChallenge(ctx context.Context, params ChallengeS
 	}
 
 	for dayNum := 1; dayNum <= ch.TotalDays; dayNum++ {
-		discoveredPath, discoveredTitle := discoverLocalDayPhoto(ch.AssetsDir, dayNum)
+		discoveredPath, discoveredTitle := s.discoverDayPhotoAcrossDirs(ch, dayNum)
 		defaultTitle := fmt.Sprintf("Day %d Task", dayNum)
 
 		if existing, ok := existingMap[dayNum]; ok {
@@ -402,9 +402,9 @@ func (s *ChallengeService) SaveDayPhotoBytes(ch *domain.TaskingChallenge, dayNum
 		ext = ".png"
 	}
 
-	dir := strings.TrimSpace(ch.AssetsDir)
+	dir := normalizeChallengeAssetsDir(ch.AssetsDir)
 	if dir == "" {
-		dir = filepath.Join(s.baseAssetsDir, ch.Slug)
+		dir = normalizeChallengeAssetsDir(filepath.Join(s.baseAssetsDir, ch.Slug))
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("creating challenge assets dir %s: %w", dir, err)
@@ -425,19 +425,21 @@ func (s *ChallengeService) SaveDayPhotoBytes(ch *domain.TaskingChallenge, dayNum
 	return destPath, nil
 }
 
-// ResolveDayImage finds a day's image on disk (explicit path or auto-discovered in assetsDir)
-// or returns its fallback Discord URL.
+// ResolveDayImage finds a day's image on disk (explicit path or auto-discovered across candidate
+// challenge directories) or returns its fallback Discord URL.
 func (s *ChallengeService) ResolveDayImage(ch *domain.TaskingChallenge, day *domain.TaskingChallengeDay) (localPath string, imageURL string) {
 	if day == nil {
 		return "", ""
 	}
 	if p := strings.TrimSpace(day.ImagePath); p != "" {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return p, ""
+		for _, cand := range expandCandidateFilePaths(p) {
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				return cand, ""
+			}
 		}
 	}
 	if ch != nil {
-		if discovered, _ := discoverLocalDayPhoto(ch.AssetsDir, day.DayNumber); discovered != "" {
+		if discovered, _ := s.discoverDayPhotoAcrossDirs(ch, day.DayNumber); discovered != "" {
 			return discovered, ""
 		}
 	}
@@ -494,7 +496,7 @@ func (s *ChallengeService) SyncDiscoveredPhotos(ctx context.Context, guildID str
 
 	newlyLinked := 0
 	for _, d := range days {
-		discoveredPath, discoveredTitle := discoverLocalDayPhoto(ch.AssetsDir, d.DayNumber)
+		discoveredPath, discoveredTitle := s.discoverDayPhotoAcrossDirs(ch, d.DayNumber)
 		if discoveredPath == "" {
 			continue
 		}
@@ -1037,6 +1039,95 @@ func ParseChallengePhotoFilename(filename string) (dayNum int, title string, ok 
 	}
 
 	return num, remainder, true
+}
+
+// candidateAssetDirs returns ordered directories to scan for challenge day photos,
+// gracefully handling Docker container "/app/assets/..." vs relative "app/assets/..." or "assets/...".
+func (s *ChallengeService) candidateAssetDirs(ch *domain.TaskingChallenge) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return
+		}
+		for _, expanded := range expandCandidateDirPaths(p) {
+			if _, ok := seen[expanded]; !ok {
+				seen[expanded] = struct{}{}
+				out = append(out, expanded)
+			}
+		}
+	}
+	if ch != nil {
+		add(ch.AssetsDir)
+		if ch.Slug != "" {
+			add(filepath.Join(s.baseAssetsDir, ch.Slug))
+			add(filepath.Join("/app/assets/challenges", ch.Slug))
+			add(filepath.Join("assets/challenges", ch.Slug))
+			add(filepath.Join("app/assets/challenges", ch.Slug))
+		}
+	}
+	return out
+}
+
+func (s *ChallengeService) discoverDayPhotoAcrossDirs(ch *domain.TaskingChallenge, dayNum int) (string, string) {
+	var fallback string
+	for _, dir := range s.candidateAssetDirs(ch) {
+		path, title := discoverLocalDayPhoto(dir, dayNum)
+		if path == "" {
+			continue
+		}
+		if title != "" {
+			return path, title
+		}
+		if fallback == "" {
+			fallback = path
+		}
+	}
+	return fallback, ""
+}
+
+// normalizeChallengeAssetsDir fixes common relative-vs-container path typos such as
+// passing "app/assets/challenges/january" inside a Docker container whose WORKDIR is "/app".
+func normalizeChallengeAssetsDir(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := strings.TrimPrefix(trimmed, "./")
+	if strings.HasPrefix(cleaned, "app/assets/") {
+		absCandidate := "/" + cleaned
+		if st, err := os.Stat(absCandidate); err == nil && st.IsDir() {
+			if _, relErr := os.Stat(cleaned); relErr != nil {
+				return absCandidate
+			}
+		}
+		stripped := strings.TrimPrefix(cleaned, "app/")
+		if st, err := os.Stat(stripped); err == nil && st.IsDir() {
+			if _, relErr := os.Stat(cleaned); relErr != nil {
+				return stripped
+			}
+		}
+	}
+	return trimmed
+}
+
+func expandCandidateDirPaths(raw string) []string {
+	norm := normalizeChallengeAssetsDir(raw)
+	candidates := []string{norm}
+	cleaned := strings.TrimPrefix(strings.TrimSpace(raw), "./")
+	if strings.HasPrefix(cleaned, "app/assets/") {
+		candidates = append(candidates, "/"+cleaned, strings.TrimPrefix(cleaned, "app/"))
+	} else if strings.HasPrefix(cleaned, "/app/assets/") {
+		candidates = append(candidates, strings.TrimPrefix(cleaned, "/app/"), strings.TrimPrefix(cleaned, "/"))
+	} else if strings.HasPrefix(cleaned, "assets/") {
+		candidates = append(candidates, "/app/"+cleaned, "app/"+cleaned)
+	}
+	return candidates
+}
+
+func expandCandidateFilePaths(raw string) []string {
+	return expandCandidateDirPaths(raw)
 }
 
 // discoverLocalDayPhoto scans a server folder for a day's photo supporting both numbered title
