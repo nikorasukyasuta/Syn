@@ -2,10 +2,11 @@ services:
   # One-shot init service ensures host logs directory has open write permissions before bot starts
   init-logs:
     image: alpine:latest
-    command: ["sh", "-c", "mkdir -p /app/logs /app/assets/panels /app/config && chmod -R 777 /app/logs /app/config"]
+    command: ["sh", "-c", "mkdir -p /app/logs /app/assets/panels /app/assets/challenges /app/config && chmod -R 777 /app/logs /app/assets/challenges /app/config"]
     volumes:
       - ${LOGS_HOST_DIR:-./logs}:/app/logs:rw
       - ${ASSETS_HOST_DIR:-./assets/panels}:/app/assets/panels:rw
+      - ${CHALLENGES_ASSETS_HOST_DIR:-./assets/challenges}:/app/assets/challenges:rw
       - ./config:/app/config:rw
     restart: "no"
 
@@ -42,6 +43,8 @@ services:
       - ./config:/app/config:rw
       # Mount local EC2 image files into the container as strictly Read-Only (defaults to ./assets/panels)
       - ${ASSETS_HOST_DIR:-./assets/panels}:/app/assets/panels:ro
+      # Mount writable Monthly Tasking Challenge photos directory (server folder + /challenge-staff set-day uploads)
+      - ${CHALLENGES_ASSETS_HOST_DIR:-./assets/challenges}:/app/assets/challenges:rw
       # Mount writable logs directory for rotating log files on disk
       - ${LOGS_HOST_DIR:-./logs}:/app/logs:rw
     depends_on:

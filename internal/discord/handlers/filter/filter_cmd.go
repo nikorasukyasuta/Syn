@@ -13,15 +13,15 @@ import (
 )
 
 // FilterCommandDefinition returns the Discord slash command schema for /filter.
+// DefaultMemberPermissions is left nil so non-Administrator Server Staff can invoke it;
+// access is enforced by the Bot's RBAC middleware and handler checks.
 func FilterCommandDefinition() *discordgo.ApplicationCommand {
-	var defaultPerms int64 = 0
 	dmPermission := false
 
 	return &discordgo.ApplicationCommand{
-		Name:                     "filter",
-		Description:              "Manage word filters and reload cache (Staff Only)",
-		DefaultMemberPermissions: &defaultPerms,
-		DMPermission:             &dmPermission,
+		Name:         "filter",
+		Description:  "Manage word filters and reload cache (Staff Only)",
+		DMPermission: &dmPermission,
 		Options: []*discordgo.ApplicationCommandOption{
 			{
 				Name:        "reload",
@@ -41,15 +41,14 @@ func FilterCommandDefinition() *discordgo.ApplicationCommand {
 }
 
 // WarningsCommandDefinition returns the Discord slash command schema for /warnings.
+// DefaultMemberPermissions is left nil so Staff Moderators without Administrator can see and run it.
 func WarningsCommandDefinition() *discordgo.ApplicationCommand {
-	var defaultPerms int64 = 0
 	dmPermission := false
 
 	return &discordgo.ApplicationCommand{
-		Name:                     "warnings",
-		Description:              "View moderation warning history for a user (Staff Only)",
-		DefaultMemberPermissions: &defaultPerms,
-		DMPermission:             &dmPermission,
+		Name:         "warnings",
+		Description:  "View moderation warning history for a user (Staff & Moderators)",
+		DMPermission: &dmPermission,
 		Options: []*discordgo.ApplicationCommandOption{
 			{
 				Name:        "user",
@@ -61,16 +60,16 @@ func WarningsCommandDefinition() *discordgo.ApplicationCommand {
 	}
 }
 
-// WarnCommandDefinition returns the Discord slash command schema for /warn (Staff Only).
+// WarnCommandDefinition returns the Discord slash command schema for /warn (Staff & Moderators).
+// DefaultMemberPermissions is left nil so Staff Moderators without Administrator can see and run it;
+// access is enforced by the Bot's moderator/staff middleware and handler checks.
 func WarnCommandDefinition() *discordgo.ApplicationCommand {
-	var defaultPerms int64 = 0
 	dmPermission := false
 
 	return &discordgo.ApplicationCommand{
-		Name:                     "warn",
-		Description:              "[Staff Only] Issue an official moderation warning to a server member",
-		DefaultMemberPermissions: &defaultPerms,
-		DMPermission:             &dmPermission,
+		Name:         "warn",
+		Description:  "[Staff/Mod] Issue an official moderation warning to a server member",
+		DMPermission: &dmPermission,
 		Options: []*discordgo.ApplicationCommandOption{
 			{
 				Name:        "user",
@@ -154,10 +153,10 @@ func (h *FilterHandler) HandleFilterCommand(s *discordgo.Session, i *discordgo.I
 	h.respondEphemeral(s, i, fmt.Sprintf("✅ Successfully reloaded global server filter cache (%d word(s) cached from `global.json`).", count))
 }
 
-// HandleWarningsCommand processes /warnings user:<@user> (Staff only).
+// HandleWarningsCommand processes /warnings user:<@user> (Staff & Moderators).
 func (h *FilterHandler) HandleWarningsCommand(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	if i.Member == nil || !h.filterSvc.IsStaff(i.Member.Roles) {
-		h.respondEphemeral(s, i, "❌ Access Denied: `/warnings` is restricted to server staff.")
+	if !h.canModerate(i.Member) {
+		h.respondEphemeral(s, i, "❌ Access Denied: `/warnings` is restricted to server staff and moderators.")
 		return
 	}
 
@@ -238,10 +237,10 @@ func (h *FilterHandler) HandleWarningsCommand(s *discordgo.Session, i *discordgo
 	})
 }
 
-// HandleWarnCommand processes /warn user:<@user> reason:<...> [rule:<...>] [message:<...>] (Staff only).
+// HandleWarnCommand processes /warn user:<@user> reason:<...> [rule:<...>] [message:<...>] (Staff & Moderators).
 func (h *FilterHandler) HandleWarnCommand(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	if i.Member == nil || i.Member.User == nil || !h.filterSvc.IsStaff(i.Member.Roles) {
-		h.respondEphemeral(s, i, "❌ Access Denied: `/warn` is restricted to server staff.")
+	if i.Member == nil || i.Member.User == nil || !h.canModerate(i.Member) {
+		h.respondEphemeral(s, i, "❌ Access Denied: `/warn` is restricted to server staff and moderators.")
 		return
 	}
 
@@ -335,6 +334,11 @@ func (h *FilterHandler) HandleWarnCommand(s *discordgo.Session, i *discordgo.Int
 
 	// Post moderation warning log to ticket/staff log channel
 	h.logStaffWarning(s, warning, totalWarnings, dmSent)
+
+	// Publish to Shame Board (if configured)
+	if h.onWarningRecorded != nil {
+		h.onWarningRecorded(ctx, s, warning, totalWarnings)
+	}
 
 	dmStatus := "📨 Delivered via DM"
 	if !dmSent {

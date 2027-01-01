@@ -7,9 +7,9 @@ import (
 
 // Current version and source repository constants.
 const (
-	CurrentVersion   = "v1.4.0"
+	CurrentVersion   = "v1.5.0"
 	GitRepositoryURL = "https://github.com/nikorasukyasuta/Syn"
-	ReleaseDate      = "2026-12-10"
+	ReleaseDate      = "2027-01-01"
 )
 
 // Release represents a version milestone with date and feature highlights.
@@ -21,6 +21,18 @@ type Release struct {
 
 // History contains the chronological release log for the Syn bot.
 var History = []Release{
+	{
+		Version: "v1.5.0",
+		Date:    "2027-01-01",
+		Changes: []string{
+			"January 31-Day Tasking Challenge in the #january-challange Forum (/challenge, /challenge-staff, /challenge-admin) with pinned top participation & points guide",
+			"Scheduled daily task photo prompts supporting numbered-title filenames (e.g. 01_-_Behind_the_Identity.png) and Discord photo uploads with simple daily codes",
+			"Challenge Zone submissions with automatic discussion threads, 2-day rolling window, Admin catch-up toggle, and indefinite Staff Approve/Deny buttons",
+			"Automatic challenge rewards: +5 points per approved day, immediate Utopia Ascendant role assignment and +50 bonus points upon 31/31 completion",
+			"Shame Board (/shameboard) for warning transparency with infraction & issuer details, shamed-user-only apology button, and mod/admin non-contrite apology removal",
+			"Enabled /warn and /warnings for non-Administrator Staff Moderators and added immediate deferral & #general welcome deduplication on 18+ ID ticket approvals",
+		},
+	},
 	{
 		Version: "v1.4.0",
 		Date:    "2026-12-10",

@@ -171,6 +171,11 @@ func TestIDVerificationService_FlowAndRBAC(t *testing.T) {
 		t.Fatalf("expected request status approved, got %+v", approvedReq)
 	}
 
+	// 4b. Re-approving the same already-approved ticket must be rejected with ErrIDVerifyAlreadyReviewed
+	if _, _, dupErr := svc.Approve(ctx, "guild_1", "staff_1", []string{roleStaffID}, "user_100", "ch_id_100", "Double click"); !errors.Is(dupErr, domain.ErrIDVerifyAlreadyReviewed) {
+		t.Fatalf("expected ErrIDVerifyAlreadyReviewed on duplicate ticket approval, got %v", dupErr)
+	}
+
 	// 5. Verified user IS allowed to open a new ID verification request once their previous request is no longer pending
 	reopenReq, err := svc.CheckCanOpenRequest(ctx, "guild_1", "user_100")
 	if err != nil || reopenReq != nil {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -12,6 +13,51 @@ import (
 	"syn/internal/discord/cache"
 	"syn/internal/discord/handlers/common"
 )
+
+const verifiedWelcomeDedupTTL = 10 * time.Minute
+
+type welcomeDedupTracker struct {
+	mu         sync.Mutex
+	inFlight   map[string]struct{}
+	recentSent map[string]time.Time
+}
+
+var verifiedWelcomeDedup = &welcomeDedupTracker{
+	inFlight:   make(map[string]struct{}),
+	recentSent: make(map[string]time.Time),
+}
+
+// claim reserves a guild+user welcome slot so concurrent or rapid duplicate verification
+// clicks cannot post multiple #general welcome messages for the same member.
+func (t *welcomeDedupTracker) claim(guildID, userID string, now time.Time) bool {
+	key := guildID + ":" + userID
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	for k, ts := range t.recentSent {
+		if now.Sub(ts) >= verifiedWelcomeDedupTTL {
+			delete(t.recentSent, k)
+		}
+	}
+	if _, busy := t.inFlight[key]; busy {
+		return false
+	}
+	if ts, ok := t.recentSent[key]; ok && now.Sub(ts) < verifiedWelcomeDedupTTL {
+		return false
+	}
+	t.inFlight[key] = struct{}{}
+	return true
+}
+
+func (t *welcomeDedupTracker) complete(guildID, userID string, posted bool, now time.Time) {
+	key := guildID + ":" + userID
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.inFlight, key)
+	if posted {
+		t.recentSent[key] = now
+	}
+}
 
 // SetWelcome configures the welcome channel, the personal-roles channel and the cache used to find the ticket hub.
 func (h *MemberJoinHandler) SetWelcome(welcomeChannelID, rolesChannelID string, resCache *cache.ResourceCache) {
@@ -114,10 +160,25 @@ func SendVerifiedGeneralWelcome(
 		logger = slog.Default()
 	}
 
-	generalChID := resolveTextChannelByNames(
-		s,
+	now := time.Now().UTC()
+	if !verifiedWelcomeDedup.claim(guildID, targetUserID, now) {
+		logger.Info("skipping duplicate ID-verified welcome announcement in general chat",
+			"guild_id", guildID,
+			"user_id", targetUserID,
+		)
+		return
+	}
+	posted := false
+	defer func() {
+		verifiedWelcomeDedup.complete(guildID, targetUserID, posted, time.Now().UTC())
+	}()
+
+	// Load guild text channels once (rather than hitting GuildChannels 3 times sequentially)
+	textChannels := loadGuildTextChannels(s, resCache, guildID)
+
+	generalChID := resolveTextChannelFromMap(
+		textChannels,
 		resCache,
-		guildID,
 		[]string{"general", "general-chat", "main-chat", "lounge", "chat"},
 		[]string{"general"},
 	)
@@ -126,10 +187,9 @@ func SendVerifiedGeneralWelcome(
 		return
 	}
 
-	moreKinkRolesChID := resolveTextChannelByNames(
-		s,
+	moreKinkRolesChID := resolveTextChannelFromMap(
+		textChannels,
 		resCache,
-		guildID,
 		[]string{"more-kink-roles", "more_kink_roles", "kink-roles", "more-roles"},
 		[]string{"more-kink-roles", "kink-roles"},
 	)
@@ -141,10 +201,9 @@ func SendVerifiedGeneralWelcome(
 		moreKinkRolesRef = "<#" + moreKinkRolesChID + ">"
 	}
 
-	aboutMeChID := resolveTextChannelByNames(
-		s,
+	aboutMeChID := resolveTextChannelFromMap(
+		textChannels,
 		resCache,
-		guildID,
 		[]string{"about-me", "about_me", "aboutme", "introductions", "intros"},
 		[]string{"about-me", "about_me"},
 	)
@@ -187,6 +246,7 @@ func SendVerifiedGeneralWelcome(
 		)
 		return
 	}
+	posted = true
 
 	logger.Info("posted ID-verified welcome announcement in general chat",
 		"guild_id", guildID,
@@ -195,41 +255,52 @@ func SendVerifiedGeneralWelcome(
 	)
 }
 
-func resolveTextChannelByNames(
+func loadGuildTextChannels(
 	s *discordgo.Session,
 	resCache *cache.ResourceCache,
 	guildID string,
+) map[string]string {
+	if s == nil || guildID == "" {
+		return nil
+	}
+	var channels []*discordgo.Channel
+	if s.State != nil {
+		if g, err := s.State.Guild(guildID); err == nil && g != nil && len(g.Channels) > 0 {
+			channels = g.Channels
+		}
+	}
+	if len(channels) == 0 {
+		if fetched, err := s.GuildChannels(guildID); err == nil && len(fetched) > 0 {
+			channels = fetched
+			if resCache != nil {
+				resCache.SyncChannels(fetched)
+			}
+		}
+	}
+	if len(channels) == 0 {
+		return nil
+	}
+	textMap := make(map[string]string, len(channels))
+	for _, ch := range channels {
+		if ch == nil || ch.Type != discordgo.ChannelTypeGuildText {
+			continue
+		}
+		textMap[ch.ID] = ch.Name
+	}
+	return textMap
+}
+
+func resolveTextChannelFromMap(
+	textMap map[string]string,
+	resCache *cache.ResourceCache,
 	exactCandidates []string,
 	substringCandidates []string,
 ) string {
 	// 1. Prefer live guild channels filtered strictly to guild text channels so a Category
 	// or Voice channel named "General" is never mistaken for the #general text channel.
-	if s != nil && guildID != "" {
-		var channels []*discordgo.Channel
-		if s.State != nil {
-			if g, err := s.State.Guild(guildID); err == nil && g != nil && len(g.Channels) > 0 {
-				channels = g.Channels
-			}
-		}
-		if len(channels) == 0 {
-			if fetched, err := s.GuildChannels(guildID); err == nil && len(fetched) > 0 {
-				channels = fetched
-				if resCache != nil {
-					resCache.SyncChannels(fetched)
-				}
-			}
-		}
-		if len(channels) > 0 {
-			textMap := make(map[string]string, len(channels))
-			for _, ch := range channels {
-				if ch == nil || ch.Type != discordgo.ChannelTypeGuildText {
-					continue
-				}
-				textMap[ch.ID] = ch.Name
-			}
-			if id := matchChannelMap(textMap, exactCandidates, substringCandidates); id != "" {
-				return id
-			}
+	if len(textMap) > 0 {
+		if id := matchChannelMap(textMap, exactCandidates, substringCandidates); id != "" {
+			return id
 		}
 	}
 

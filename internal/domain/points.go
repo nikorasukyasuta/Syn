@@ -43,9 +43,11 @@ const (
 	ActivityServerEvent             = "server_event"
 	ActivityPhotoChallenge          = "photo_challenge"
 	ActivityChallengeWin            = "challenge_win"
-	ActivityHelpingNewMember        = "helping_new_member"
-	ActivityExceptionalContribution = "exceptional_contribution"
-	ActivityStaffAdjustment         = "staff_adjustment"
+	ActivityHelpingNewMember           = "helping_new_member"
+	ActivityExceptionalContribution    = "exceptional_contribution"
+	ActivityStaffAdjustment            = "staff_adjustment"
+	ActivityTaskingChallengeDaily      = "tasking_challenge_daily"
+	ActivityTaskingChallengeCompletion = "tasking_challenge_completion"
 )
 
 // LevelTier describes one of the four Kink Utopia Community Levels.
@@ -276,6 +278,30 @@ func GetPointActivity(key string) (PointActivity, bool) {
 			Emoji:         "⚖️",
 			DefaultPoints: 0,
 			DisplayPoints: "Variable",
+			StaffAwarded:  true,
+		}, true
+	}
+	if normalized == ActivityTaskingChallengeDaily {
+		return PointActivity{
+			Key:           ActivityTaskingChallengeDaily,
+			Label:         "Tasking Challenge — Daily Task",
+			Emoji:         "⛓️",
+			DefaultPoints: 5,
+			MinPoints:     5,
+			MaxPoints:     5,
+			DisplayPoints: "5",
+			StaffAwarded:  true,
+		}, true
+	}
+	if normalized == ActivityTaskingChallengeCompletion {
+		return PointActivity{
+			Key:           ActivityTaskingChallengeCompletion,
+			Label:         "Tasking Challenge — Full Challenge Completion",
+			Emoji:         "🏆",
+			DefaultPoints: 50,
+			MinPoints:     50,
+			MaxPoints:     50,
+			DisplayPoints: "+50 bonus",
 			StaffAwarded:  true,
 		}, true
 	}

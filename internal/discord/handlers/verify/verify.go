@@ -131,7 +131,7 @@ func (h *VerifyHandler) HandleVerifyCommand(s *discordgo.Session, i *discordgo.I
 //  2. Removes the Unverified role in Discord.
 //  3. Assigns the configured 18+ Verified role in Discord.
 //  4. Synchronizes the member's Kink Utopia Community Level roles.
-//  5. Posts a welcome message in #general pointing them toward #more-kink-roles and #about-me.
+//  5. Posts a welcome message in #general (only when newly verified, preventing duplicates).
 //
 // Callers that use UserLockManager should acquire the per-user lock before calling VerifyMemberCore.
 func (h *VerifyHandler) VerifyMemberCore(
@@ -141,13 +141,27 @@ func (h *VerifyHandler) VerifyMemberCore(
 	actorRoles []string,
 	targetUserID string,
 ) (bool, error) {
+	alreadyVerified := false
 	if h.svc != nil {
 		_, err := h.svc.VerifyMember(ctx, guildID, actorID, actorRoles, targetUserID)
-		if err != nil && !errors.Is(err, domain.ErrAlreadyVerified) {
+		if errors.Is(err, domain.ErrAlreadyVerified) {
+			alreadyVerified = true
+		} else if err != nil {
 			return false, fmt.Errorf("Verification denied: %v", err.Error())
 		}
 	}
 
+	return h.SyncVerifiedMemberRolesAndWelcome(ctx, s, guildID, targetUserID, !alreadyVerified)
+}
+
+// SyncVerifiedMemberRolesAndWelcome updates the member's Discord verification and community level roles
+// and optionally posts the post-verification welcome announcement in #general.
+func (h *VerifyHandler) SyncVerifiedMemberRolesAndWelcome(
+	ctx context.Context,
+	s *discordgo.Session,
+	guildID, targetUserID string,
+	postWelcome bool,
+) (bool, error) {
 	// Check if the target member currently holds the Unverified role
 	var hasUnverified bool
 	if h.unverifiedRoleID != "" && s != nil {
@@ -208,7 +222,9 @@ func (h *VerifyHandler) VerifyMemberCore(
 	}
 
 	// 4. Post welcome message in #general pointing to #more-kink-roles and #about-me
-	PostGeneralWelcomeMessage(s, h.cache, guildID, targetUserID, h.rolesChannelID, h.logger)
+	if postWelcome {
+		PostGeneralWelcomeMessage(s, h.cache, guildID, targetUserID, h.rolesChannelID, h.logger)
+	}
 
 	return hasUnverified, nil
 }

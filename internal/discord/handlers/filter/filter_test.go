@@ -471,6 +471,12 @@ func TestFilterHandler_HandleWarnCommand(t *testing.T) {
 	if warnCmd.Name != "warn" {
 		t.Fatalf("expected command name 'warn', got %s", warnCmd.Name)
 	}
+	if warnCmd.DefaultMemberPermissions != nil {
+		t.Fatal("expected /warn DefaultMemberPermissions to be nil so non-Administrator staff moderators can see and run it")
+	}
+	if filter.WarningsCommandDefinition().DefaultMemberPermissions != nil {
+		t.Fatal("expected /warnings DefaultMemberPermissions to be nil so non-Administrator staff moderators can see and run it")
+	}
 
 	silentLogger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	cfg := &config.Config{
@@ -487,46 +493,56 @@ func TestFilterHandler_HandleWarnCommand(t *testing.T) {
 
 	session := common.NewMockSessionWithResponse(http.StatusOK, `{"id":"dm_ch_1"}`)
 
-	interaction := &discordgo.InteractionCreate{
-		Interaction: &discordgo.Interaction{
-			ID:        "int_warn_cmd",
-			Token:     "tok_warn_cmd",
-			Type:      discordgo.InteractionApplicationCommand,
-			GuildID:   "guild_1",
-			ChannelID: "chan_general",
-			Member: &discordgo.Member{
-				User:  &discordgo.User{ID: "admin_staff_1", Username: "StaffMod"},
-				Roles: []string{"role_staff_admin"},
-			},
-			Data: discordgo.ApplicationCommandInteractionData{
-				Name: "warn",
-				Options: []*discordgo.ApplicationCommandInteractionDataOption{
-					{
-						Name:  "user",
-						Type:  discordgo.ApplicationCommandOptionUser,
-						Value: "warned_member_99",
+	makeWarnInteraction := func(actorID string, roles []string, perms int64, targetID, reason string) *discordgo.InteractionCreate {
+		return &discordgo.InteractionCreate{
+			Interaction: &discordgo.Interaction{
+				ID:        "int_warn_" + actorID,
+				Token:     "tok_warn_" + actorID,
+				Type:      discordgo.InteractionApplicationCommand,
+				GuildID:   "guild_1",
+				ChannelID: "chan_general",
+				Member: &discordgo.Member{
+					User:        &discordgo.User{ID: actorID, Username: actorID},
+					Roles:       roles,
+					Permissions: perms,
+				},
+				Data: discordgo.ApplicationCommandInteractionData{
+					Name: "warn",
+					Options: []*discordgo.ApplicationCommandInteractionDataOption{
+						{
+							Name:  "user",
+							Type:  discordgo.ApplicationCommandOptionUser,
+							Value: targetID,
+						},
+						{
+							Name:  "reason",
+							Type:  discordgo.ApplicationCommandOptionString,
+							Value: reason,
+						},
+						{
+							Name:  "rule",
+							Type:  discordgo.ApplicationCommandOptionString,
+							Value: "Rule #2 - Respect & Consent",
+						},
 					},
-					{
-						Name:  "reason",
-						Type:  discordgo.ApplicationCommandOptionString,
-						Value: "Disrespectful behavior in general chat",
-					},
-					{
-						Name:  "rule",
-						Type:  discordgo.ApplicationCommandOptionString,
-						Value: "Rule #2 - Respect & Consent",
+					Resolved: &discordgo.ApplicationCommandInteractionDataResolved{
+						Users: map[string]*discordgo.User{
+							targetID: {ID: targetID, Username: "Member99"},
+						},
 					},
 				},
-				Resolved: &discordgo.ApplicationCommandInteractionDataResolved{
-					Users: map[string]*discordgo.User{
-						"warned_member_99": {ID: "warned_member_99", Username: "Member99"},
-					},
-				},
 			},
-		},
+		}
 	}
 
-	handler.HandleWarnCommand(session, interaction)
+	// 1. Regular non-staff, non-moderator member -> blocked
+	handler.HandleWarnCommand(session, makeWarnInteraction("regular_user", []string{"role_member"}, 0, "warned_member_99", "Unauthorized attempt"))
+	if w, _ := warningRepo.GetWarningsByUserID(context.Background(), "guild_1", "warned_member_99"); len(w) != 0 {
+		t.Fatalf("expected 0 warnings for unauthorized regular member, got %d", len(w))
+	}
+
+	// 2. Staff role member (without Discord Administrator permission) -> allowed
+	handler.HandleWarnCommand(session, makeWarnInteraction("admin_staff_1", []string{"role_staff_admin"}, 0, "warned_member_99", "Disrespectful behavior in general chat"))
 
 	warnings, err := warningRepo.GetWarningsByUserID(context.Background(), "guild_1", "warned_member_99")
 	if err != nil || len(warnings) != 1 {
@@ -537,6 +553,13 @@ func TestFilterHandler_HandleWarnCommand(t *testing.T) {
 	}
 	if warnings[0].RuleMatched != "Rule #2 - Respect & Consent" {
 		t.Errorf("expected rule 'Rule #2 - Respect & Consent', got %q", warnings[0].RuleMatched)
+	}
+
+	// 3. Moderator with Discord Moderate Members permission (even if role isn't in StaffRoleIDs) -> allowed
+	handler.HandleWarnCommand(session, makeWarnInteraction("mod_user_2", []string{"role_moderator"}, discordgo.PermissionModerateMembers, "warned_member_99", "Second warning by discord moderator"))
+	warnings, err = warningRepo.GetWarningsByUserID(context.Background(), "guild_1", "warned_member_99")
+	if err != nil || len(warnings) != 2 {
+		t.Fatalf("expected 2 warnings after moderator warning, got %d (err=%v)", len(warnings), err)
 	}
 }
 

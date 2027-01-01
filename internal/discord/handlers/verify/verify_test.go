@@ -338,3 +338,49 @@ func TestVerifyHandler_PostsGeneralWelcomeWithRolesAndAboutMeLinks(t *testing.T)
 		t.Errorf("expected welcome payload to point to ch_about_me, got %s", payload)
 	}
 }
+
+func TestVerifyHandler_AlreadyVerifiedSkipsDuplicateGeneralWelcome(t *testing.T) {
+	t.Parallel()
+
+	silentLogger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	vRepo := &mockVerificationRepo{
+		existing: &domain.Verification{
+			DiscordUserID: "user_already_verified_555",
+			GuildID:       "guild_1",
+			IsVerified:    true,
+		},
+	}
+	vSvc := service.NewVerificationService(vRepo, nil, []string{"role_staff"}, silentLogger)
+	resCache := cache.NewResourceCache(silentLogger)
+	resCache.SetChannel("ch_general", "general")
+
+	h := verify.NewVerifyHandler(vSvc, "role_id_verified", "role_unverified", nil, silentLogger)
+	h.SetWelcomeConfig(resCache, "")
+
+	var mu sync.Mutex
+	var generalPosts int
+
+	session, _ := discordgo.New("Bot mock-token")
+	session.Client.Transport = common.MockRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPost && strings.Contains(req.URL.Path, "/channels/ch_general/messages") {
+			mu.Lock()
+			generalPosts++
+			mu.Unlock()
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"id":"msg_1"}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+
+	if _, err := h.VerifyMemberCore(context.Background(), session, "guild_1", "staff_1", []string{"role_staff"}, "user_already_verified_555"); err != nil {
+		t.Fatalf("unexpected VerifyMemberCore error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if generalPosts != 0 {
+		t.Fatalf("expected 0 #general welcome messages for already-verified member, got %d", generalPosts)
+	}
+}

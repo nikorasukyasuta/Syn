@@ -22,8 +22,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-} go build \
     -o /build/syn ./cmd/bot/main.go
 
 # Pre-create writable runtime directories with open permissions
-RUN mkdir -p /build/logs /build/assets/panels /build/config && \
-    chmod -R 0777 /build/logs /build/assets/panels /build/config
+RUN mkdir -p /build/logs /build/assets/panels /build/assets/challenges /build/config && \
+    chmod -R 0777 /build/logs /build/assets/panels /build/assets/challenges /build/config
 
 # Stage 2: Enterprise Distroless Runtime
 FROM gcr.io/distroless/static-debian12:latest
@@ -36,6 +36,7 @@ COPY --from=builder /usr/share/zoneinfo /usr/share/zoneinfo
 # Copy pre-configured runtime directories
 COPY --from=builder /build/logs /app/logs
 COPY --from=builder /build/assets/panels /app/assets/panels
+COPY --from=builder /build/assets/challenges /app/assets/challenges
 COPY --from=builder /build/config /app/config
 
 # Copy the compiled binary from the builder stage

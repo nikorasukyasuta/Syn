@@ -13,6 +13,7 @@ import (
 
 	"syn/internal/config"
 	"syn/internal/discord/cache"
+	"syn/internal/discord/handlers/challenge"
 	"syn/internal/discord/handlers/filter"
 	"syn/internal/discord/handlers/flash"
 	"syn/internal/discord/handlers/health"
@@ -24,6 +25,7 @@ import (
 	"syn/internal/discord/handlers/quote"
 	"syn/internal/discord/handlers/reaction_role"
 	"syn/internal/discord/handlers/safeword"
+	"syn/internal/discord/handlers/shameboard"
 	"syn/internal/discord/handlers/spoiler_ttl"
 	"syn/internal/discord/handlers/temp_voice"
 	"syn/internal/discord/handlers/template"
@@ -359,6 +361,8 @@ func TestBot_AllRegisteredCommandsValidForDiscordAPI(t *testing.T) {
 	bot.SetQuoteHandler(quote.NewQuoteHandler(nil, cfg, resCache, silentLogger))
 	bot.SetPointsHandler(points.NewPointsHandler(nil, cfg, resCache, silentLogger))
 	bot.SetTempVoiceHandler(temp_voice.NewTempVoiceHandler(nil, cfg, lockMgr, silentLogger))
+	bot.SetShameBoardHandler(shameboard.NewShameBoardHandler(nil, cfg, resCache, silentLogger))
+	bot.SetChallengeHandler(challenge.NewChallengeHandler(nil, cfg, resCache, silentLogger))
 
 	if _, ok := bot.routes["points"]; !ok {
 		t.Fatal("expected /points route to be registered")
@@ -368,6 +372,18 @@ func TestBot_AllRegisteredCommandsValidForDiscordAPI(t *testing.T) {
 	}
 	if _, ok := bot.routes["nsfw-channel"]; !ok {
 		t.Fatal("expected /nsfw-channel route to be registered")
+	}
+	if _, ok := bot.routes["shameboard"]; !ok {
+		t.Fatal("expected /shameboard route to be registered")
+	}
+	if _, ok := bot.routes["challenge"]; !ok {
+		t.Fatal("expected /challenge route to be registered")
+	}
+	if _, ok := bot.routes["challenge-staff"]; !ok {
+		t.Fatal("expected /challenge-staff route to be registered")
+	}
+	if _, ok := bot.routes["challenge-admin"]; !ok {
+		t.Fatal("expected /challenge-admin route to be registered")
 	}
 
 	seenNames := make(map[string]bool)

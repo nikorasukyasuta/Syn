@@ -24,9 +24,10 @@
     "announcement_channel_id": "1560208751699435620",
     "honeypot_channel_id": "1567456992287531128",
     "quote_channel_id": "",
-    "temp_vc_create_channel_id": "",
-    "welcome_channel_id": "",
-    "roles_channel_id": "",
+    "shame_board_channel_id": "",
+    "temp_vc_create_channel_id": "1580763674224754709",
+    "welcome_channel_id": "1562249760545710171",
+    "roles_channel_id": "1562356816988348446",
     "points_channel_id": "",
     "points_log_channel_id": ""
   },
