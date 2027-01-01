@@ -20,11 +20,18 @@ import (
 // FilterHandler coordinates message deletion, ticket creation, staff reload commands,
 // and warning actions for banned word violations.
 type FilterHandler struct {
-	filterSvc *service.WordFilterService
-	ticketSvc *service.TicketService
-	cfg       *config.Config
-	cache     *cache.ResourceCache
-	logger    *slog.Logger
+	filterSvc         *service.WordFilterService
+	ticketSvc         *service.TicketService
+	cfg               *config.Config
+	cache             *cache.ResourceCache
+	logger            *slog.Logger
+	onWarningRecorded func(ctx context.Context, s *discordgo.Session, w *domain.UserWarning, totalWarnings int)
+}
+
+// SetOnWarningRecorded registers a callback invoked whenever an official warning is recorded
+// (via /warn or the filter-ticket warn button), e.g., to publish the entry on the Shame Board.
+func (h *FilterHandler) SetOnWarningRecorded(fn func(ctx context.Context, s *discordgo.Session, w *domain.UserWarning, totalWarnings int)) {
+	h.onWarningRecorded = fn
 }
 
 // NewFilterHandler constructs a new FilterHandler.
@@ -107,8 +114,8 @@ func (h *FilterHandler) HandleComponentInteraction(s *discordgo.Session, i *disc
 }
 
 func (h *FilterHandler) handleWarnButton(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	if i.Member == nil || !h.filterSvc.IsStaff(i.Member.Roles) {
-		h.respondEphemeral(s, i, "❌ Access Denied: Only server staff can issue warnings.")
+	if !h.canModerate(i.Member) {
+		h.respondEphemeral(s, i, "❌ Access Denied: Only server staff and moderators can issue warnings.")
 		return
 	}
 
@@ -178,6 +185,14 @@ func (h *FilterHandler) handleWarnButton(s *discordgo.Session, i *discordgo.Inte
 		"channel_id", channelID,
 	)
 
+	totalWarnings := 1
+	if allWarnings, wErr := h.filterSvc.GetWarnings(ctx, guildID, targetUserID); wErr == nil && len(allWarnings) > 0 {
+		totalWarnings = len(allWarnings)
+	}
+	if h.onWarningRecorded != nil {
+		h.onWarningRecorded(ctx, s, warning, totalWarnings)
+	}
+
 	// 3. Close the ticket in database
 	resolution := fmt.Sprintf("Warned by <@%s> for filtered word: %s", adminID, matchedRule)
 	closedTicket, cErr := h.ticketSvc.CloseTicket(ctx, guildID, channelID, adminID, i.Member.Roles, resolution)
@@ -221,8 +236,8 @@ func (h *FilterHandler) handleWarnButton(s *discordgo.Session, i *discordgo.Inte
 }
 
 func (h *FilterHandler) handleCloseNoWarnButton(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	if i.Member == nil || !h.filterSvc.IsStaff(i.Member.Roles) {
-		h.respondEphemeral(s, i, "❌ Access Denied: Only server staff can close tickets.")
+	if !h.canModerate(i.Member) {
+		h.respondEphemeral(s, i, "❌ Access Denied: Only server staff and moderators can close tickets.")
 		return
 	}
 
@@ -269,6 +284,23 @@ func (h *FilterHandler) handleCloseNoWarnButton(s *discordgo.Session, i *discord
 			h.logger.Warn("failed to delete ticket channel after dismissal", "channel_id", channelID, "error", err)
 		}
 	})
+}
+
+// canModerate returns true if the member holds any configured Server Staff role
+// or Discord moderation permissions (Administrator, Moderate Members, Kick, Ban, or Manage Messages).
+func (h *FilterHandler) canModerate(member *discordgo.Member) bool {
+	if member == nil {
+		return false
+	}
+	if h.filterSvc != nil && h.filterSvc.IsStaff(member.Roles) {
+		return true
+	}
+	const modPerms = discordgo.PermissionAdministrator |
+		discordgo.PermissionModerateMembers |
+		discordgo.PermissionKickMembers |
+		discordgo.PermissionBanMembers |
+		discordgo.PermissionManageMessages
+	return member.Permissions&modPerms != 0
 }
 
 func (h *FilterHandler) respondEphemeral(s *discordgo.Session, i *discordgo.InteractionCreate, msg string) {

@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -196,9 +195,14 @@ func (s *IDVerificationService) Approve(
 		trimmedNotes = "Approved via 18+ ID Verification"
 	}
 
-	if req != nil && req.Status == domain.IDVerificationStatusPending && s.idRepo != nil {
-		if err := s.idRepo.UpdateRequestStatus(ctx, req.ID, domain.IDVerificationStatusApproved, actorID, trimmedNotes, now); err != nil && !errors.Is(err, domain.ErrIDVerifyAlreadyReviewed) {
-			return nil, nil, err
+	if req != nil {
+		if req.Status != domain.IDVerificationStatusPending {
+			return nil, req, domain.ErrIDVerifyAlreadyReviewed
+		}
+		if s.idRepo != nil {
+			if err := s.idRepo.UpdateRequestStatus(ctx, req.ID, domain.IDVerificationStatusApproved, actorID, trimmedNotes, now); err != nil {
+				return nil, req, err
+			}
 		}
 		req.Status = domain.IDVerificationStatusApproved
 		req.ReviewedByID = actorID

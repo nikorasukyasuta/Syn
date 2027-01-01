@@ -10,6 +10,7 @@ import (
 
 	"syn/internal/config"
 	"syn/internal/discord/cache"
+	"syn/internal/discord/handlers/challenge"
 	"syn/internal/discord/handlers/filter"
 	"syn/internal/discord/handlers/flash"
 	"syn/internal/discord/handlers/health"
@@ -21,6 +22,7 @@ import (
 	"syn/internal/discord/handlers/quote"
 	"syn/internal/discord/handlers/reaction_role"
 	"syn/internal/discord/handlers/safeword"
+	"syn/internal/discord/handlers/shameboard"
 	"syn/internal/discord/handlers/spoiler_ttl"
 	"syn/internal/discord/handlers/template"
 	"syn/internal/discord/handlers/temp_voice"
@@ -55,6 +57,8 @@ type Bot struct {
 	quoteHandler      *quote.QuoteHandler
 	pointsHandler     *points.PointsHandler
 	tempVoiceHandler  *temp_voice.TempVoiceHandler
+	shameBoardHandler *shameboard.ShameBoardHandler
+	challengeHandler  *challenge.ChallengeHandler
 	cmdQueue          *queue.CommandQueue
 	lockMgr           *syncutil.UserLockManager
 	rateLimiter       *ratelimit.UserRateLimiter
@@ -200,11 +204,11 @@ func NewBot(
 		)
 		b.RegisterCommand(
 			filter.WarningsCommandDefinition(),
-			b.wrapHandler(filterHandler.HandleWarningsCommand, true, false),
+			b.wrapModeratorHandler(filterHandler.HandleWarningsCommand),
 		)
 		b.RegisterCommand(
 			filter.WarnCommandDefinition(),
-			b.wrapHandler(filterHandler.HandleWarnCommand, true, false),
+			b.wrapModeratorHandler(filterHandler.HandleWarnCommand),
 		)
 		session.AddHandler(filterHandler.HandleMessageCreate)
 	}
@@ -362,6 +366,41 @@ func (b *Bot) SetTempVoiceHandler(h *temp_voice.TempVoiceHandler) {
 	}
 }
 
+// SetShameBoardHandler registers the Staff-only /shameboard command and binds
+// the Shame Board apology button and modal submission handlers.
+func (b *Bot) SetShameBoardHandler(h *shameboard.ShameBoardHandler) {
+	b.shameBoardHandler = h
+	if h != nil {
+		b.RegisterCommand(
+			shameboard.ShameBoardCommandDefinition(),
+			b.wrapHandler(h.HandleShameBoardCommand, true, false),
+		)
+	}
+}
+
+// SetChallengeHandler registers the Monthly Tasking Challenge commands
+// (/challenge for all members, /challenge-staff for Server Staff, and /challenge-admin for Administrators),
+// the submission message listener, and the Staff Approve/Deny review button & modal handlers.
+func (b *Bot) SetChallengeHandler(h *challenge.ChallengeHandler) {
+	b.challengeHandler = h
+	if h != nil {
+		b.RegisterCommand(
+			challenge.ChallengeCommandDefinition(),
+			b.wrapHandler(h.HandleChallengeCommand, false, false),
+		)
+		b.RegisterCommand(
+			challenge.ChallengeStaffCommandDefinition(),
+			b.wrapHandler(h.HandleChallengeStaffCommand, true, false),
+		)
+		b.RegisterCommand(
+			challenge.ChallengeAdminCommandDefinition(),
+			b.wrapAdminHandler(h.HandleChallengeAdminCommand),
+		)
+		b.session.AddHandler(h.HandleThreadCreate)
+		b.session.AddHandler(h.HandleMessageCreate)
+	}
+}
+
 // SetTemplateHandler registers the Administrator-gated server template export and apply
 // slash commands (/template-export and /template-apply).
 func (b *Bot) SetTemplateHandler(h *template.TemplateHandler) {
@@ -499,6 +538,15 @@ func (b *Bot) wrapRolesHandler(handler InteractionHandlerFunc, allowedRoles []st
 		exempt = []string{"red"}
 	}
 	h = RateLimit(b.rateLimiter, b.cfg.IDVerifyReviewerRoleIDs(), exempt, b.logger, h)
+	return RecoverPanic(b.logger, h)
+}
+
+// wrapModeratorHandler enforces that the caller holds either a configured Server Staff role
+// or Discord moderation permissions (Moderate Members, Kick, Ban, Manage Messages, or Administrator).
+func (b *Bot) wrapModeratorHandler(handler InteractionHandlerFunc) InteractionHandlerFunc {
+	h := RequireRolesOrModerator(b.cfg.TicketStaffRoleIDs(), b.logger, handler)
+	h = WithTimeoutGuard(1200*time.Millisecond, h)
+	h = RateLimit(b.rateLimiter, b.cfg.IDVerifyReviewerRoleIDs(), nil, b.logger, h)
 	return RecoverPanic(b.logger, h)
 }
 
@@ -693,6 +741,14 @@ func (b *Bot) handleInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 			break
 		}
 
+		if b.shameBoardHandler != nil && b.shameBoardHandler.HandleComponentInteraction(s, i) {
+			break
+		}
+
+		if b.challengeHandler != nil && b.challengeHandler.HandleComponentInteraction(s, i) {
+			break
+		}
+
 		if b.ticketHandler != nil {
 			RecoverPanic(b.logger, b.ticketHandler.HandleComponentInteraction)(s, i)
 		}
@@ -708,6 +764,12 @@ func (b *Bot) handleInteraction(s *discordgo.Session, i *discordgo.InteractionCr
 			"custom_id", modalData.CustomID,
 		)
 		if b.idVerifyHandler != nil && b.idVerifyHandler.HandleModalSubmit(s, i) {
+			break
+		}
+		if b.shameBoardHandler != nil && b.shameBoardHandler.HandleModalSubmit(s, i) {
+			break
+		}
+		if b.challengeHandler != nil && b.challengeHandler.HandleModalSubmit(s, i) {
 			break
 		}
 		if b.ticketHandler != nil {

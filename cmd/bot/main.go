@@ -13,6 +13,7 @@ import (
 	"syn/internal/config"
 	"syn/internal/discord"
 	"syn/internal/discord/cache"
+	"syn/internal/discord/handlers/challenge"
 	"syn/internal/discord/handlers/filter"
 	"syn/internal/discord/handlers/flash"
 	"syn/internal/discord/handlers/health"
@@ -24,6 +25,7 @@ import (
 	"syn/internal/discord/handlers/quote"
 	"syn/internal/discord/handlers/reaction_role"
 	"syn/internal/discord/handlers/safeword"
+	"syn/internal/discord/handlers/shameboard"
 	"syn/internal/discord/handlers/spoiler_ttl"
 	"syn/internal/discord/handlers/temp_voice"
 	"syn/internal/discord/handlers/template"
@@ -197,6 +199,12 @@ func main() {
 	}
 	filterHandler := filter.NewFilterHandler(filterSvc, ticketSvc, cfg, resCache, logger)
 
+	// Shame Board for Moderation Warning Transparency (shamed-user apologies & mod/admin removal)
+	shameBoardRepo := postgres.NewShameBoardRepo(dbPool)
+	shameBoardSvc := service.NewShameBoardService(shameBoardRepo, auditRepo, cfg.TicketStaffRoleIDs(), logger)
+	shameBoardHandler := shameboard.NewShameBoardHandler(shameBoardSvc, cfg, resCache, logger)
+	filterHandler.SetOnWarningRecorded(shameBoardHandler.PostWarningToShameBoard)
+
 	// Flash and Dash Ephemeral Photo Channels (30-minute default timer)
 	flashRepo := postgres.NewFlashRepo(dbPool)
 	flashSvc := service.NewFlashDashService(flashRepo, cfg.TicketStaffRoleIDs(), logger)
@@ -258,6 +266,15 @@ func main() {
 	verifyHandler.SetPointsService(pointsSvc)
 	idVerifyHandler.SetPointsService(pointsSvc)
 
+	// Monthly Tasking Challenge (e.g. January 30-Day Tasking Challenge with scheduled daily photos,
+	// discussion threads, indefinite Staff Approve/Deny buttons, +5 pts/day, +50 bonus & Completion Role)
+	challengeRepo := postgres.NewChallengeRepo(dbPool)
+	challengeSvc := service.NewChallengeService(challengeRepo, pointsSvc, auditRepo, cfg.TicketStaffRoleIDs(), cfg.ChallengesAssetsDir, logger)
+	challengeHandler := challenge.NewChallengeHandler(challengeSvc, cfg, resCache, logger)
+	challengeHandler.SetOnRoleProtect(func(roleID string) {
+		rrSvc.AddProtectedRoles(roleID)
+	})
+
 	// Public Web Server for Terms, Privacy Policy, Health, and Time-Series Metrics
 	webServer := web.NewServer(cfg.WebPort, logger)
 	if telemetryMonitor != nil {
@@ -296,6 +313,8 @@ func main() {
 	bot.SetHoneypotHandler(honeypotHandler)
 	bot.SetQuoteHandler(quoteHandler)
 	bot.SetPointsHandler(pointsHandler)
+	bot.SetShameBoardHandler(shameBoardHandler)
+	bot.SetChallengeHandler(challengeHandler)
 	if cfg.TempVCCreateChannelID != "" {
 		if !tempVoiceSvc.LevelGateConfigured() {
 			logger.Warn("temp voice enabled without level_4_role_id/level_role_ids; only Server Owners can create temporary voice channels until Level 4 role is resolved")
@@ -311,6 +330,18 @@ func main() {
 	// Initialize Quote Hall of Fame service (restores winning custom status presence and begins weekly rollover worker)
 	if err := quoteSvc.Init(ctx, bot.Session(), cfg.GuildID, cfg.QuoteChannelID); err != nil {
 		logger.Warn("failed to initialize quote hall of fame service", "error", err)
+	}
+
+	// Initialize Shame Board service (restores persisted Shame Board channel or falls back to config)
+	if err := shameBoardSvc.Init(ctx, cfg.GuildID, cfg.ShameBoardChannelID); err != nil {
+		logger.Warn("failed to initialize shame board service", "error", err)
+	}
+
+	// Initialize Monthly Tasking Challenge service (restores active challenge and protects completion role)
+	if err := challengeSvc.Init(ctx, cfg.GuildID); err != nil {
+		logger.Warn("failed to initialize tasking challenge service", "error", err)
+	} else if activeCh, cErr := challengeSvc.GetChallenge(ctx, cfg.GuildID); cErr == nil && activeCh != nil && activeCh.CompletionRoleID != "" {
+		rrSvc.AddProtectedRoles(activeCh.CompletionRoleID)
 	}
 
 	// Initialize Community Points & Level service
@@ -341,6 +372,9 @@ func main() {
 	if err := spoilerTTLSvc.Init(ctx, bot.Session(), cfg.GuildID); err != nil {
 		logger.Warn("failed to initialize spoiler ttl service", "error", err)
 	}
+
+	// Start the Monthly Tasking Challenge daily scheduler worker
+	challengeHandler.StartScheduler(ctx, bot.Session(), cfg.GuildID)
 
 	// Restore temporary voice channels and start the empty-channel cleanup sweep
 	if cfg.TempVCCreateChannelID != "" {

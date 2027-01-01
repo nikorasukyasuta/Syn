@@ -30,10 +30,11 @@ logs/*.log.*
 !logs/README.md
 !logs/.gitkeep
 
-# Assets & Media Storage (Exclude runtime uploads, preserve directory structure)
+# Assets & Media Storage (Exclude runtime uploads and S3-hosted game images)
 assets/panels/*
 !assets/panels/README.md
 !assets/panels/.gitkeep
+assets/games/dingbats/
 
 # Database Storage, Backups, & Local Mounts
 pgdata/

@@ -180,3 +180,58 @@ func TestMemberJoinHandler_SendVerifiedWelcome_IgnoresGeneralCategoryAndPostsToG
 	}
 }
 
+func TestMemberJoinHandler_SendVerifiedWelcome_DeduplicatesRapidCalls(t *testing.T) {
+	t.Parallel()
+
+	silentLogger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	resCache := cache.NewResourceCache(silentLogger)
+	h := member.NewMemberJoinHandler("guild_dedup", "role_unverified_123", silentLogger)
+	h.SetWelcome("ch_welcome", "ch_roles", resCache)
+
+	var mu sync.Mutex
+	var generalPosts int
+	var guildChannelFetches int
+
+	session, _ := discordgo.New("Bot mock-token")
+	session.Client.Transport = common.MockRoundTripper(func(req *http.Request) (*http.Response, error) {
+		path := req.URL.Path
+		if req.Method == http.MethodGet && strings.HasSuffix(path, "/guilds/guild_dedup/channels") {
+			mu.Lock()
+			guildChannelFetches++
+			mu.Unlock()
+			body := `[
+				{"id":"ch_general_text","type":0,"name":"general"},
+				{"id":"ch_more_kink_roles","type":0,"name":"more-kink-roles"},
+				{"id":"ch_about_me","type":0,"name":"about-me"}
+			]`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Header:     make(http.Header),
+			}, nil
+		}
+		if req.Method == http.MethodPost && strings.Contains(path, "/channels/ch_general_text/messages") {
+			mu.Lock()
+			generalPosts++
+			mu.Unlock()
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"id":"msg_1"}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+
+	h.SendVerifiedWelcome(session, "guild_dedup", "user_dedup_999")
+	h.SendVerifiedWelcome(session, "guild_dedup", "user_dedup_999")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if generalPosts != 1 {
+		t.Fatalf("expected duplicate verified welcome to be suppressed (1 post), got %d", generalPosts)
+	}
+	if guildChannelFetches != 1 {
+		t.Errorf("expected guild channels to be fetched once per welcome, got %d", guildChannelFetches)
+	}
+}
+

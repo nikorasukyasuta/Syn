@@ -540,3 +540,117 @@ func TestIDVerifyHandler_ApproveButtonRunsVerifyMemberAndPostsGeneralWelcome(t *
 	}
 }
 
+func TestIDVerifyHandler_ApproveButtonDoubleClickDoesNotDoublePostGeneralWelcome(t *testing.T) {
+	t.Parallel()
+
+	silentLogger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	idRepo := newMockIDVerifyRepoHandler()
+	vRepo := newMockVerifyRepoStateful()
+
+	cfg := &config.Config{
+		GuildID:             "guild_dup",
+		IDVerifiedRoleID:    "role_id_verified",
+		UnverifiedRoleID:    "role_unverified",
+		StaffRoleIDs:        []string{"role_staff"},
+		ServerHelperRoleIDs: []string{"role_helper"},
+	}
+
+	resCache := cache.NewResourceCache(silentLogger)
+	resCache.SetChannel("ch_general", "general")
+	resCache.SetChannel("ch_more_kink_roles", "more-kink-roles")
+	resCache.SetChannel("ch_about_me", "about-me")
+
+	verifySvc := service.NewVerificationService(vRepo, nil, cfg.IDVerifyReviewerRoleIDs(), silentLogger)
+	verifyHandler := verify.NewVerifyHandler(verifySvc, cfg.IDVerifiedRoleID, cfg.UnverifiedRoleID, nil, silentLogger)
+	verifyHandler.SetWelcomeConfig(resCache, "")
+
+	idVerifySvc := service.NewIDVerificationService(idRepo, vRepo, nil, cfg.IDVerifyReviewerRoleIDs(), silentLogger)
+	h := id_verify.NewIDVerifyHandler(idVerifySvc, cfg, resCache, syncutil.NewUserLockManager(), silentLogger)
+	h.SetVerifyHandler(verifyHandler)
+
+	_, _ = idVerifySvc.CreateRequest(context.Background(), "guild_dup", "ch_id_verify_dup", "applicant_dup")
+
+	var mu sync.Mutex
+	var generalWelcomeCount int
+	var ticketConfirmCount int
+	var deferAckCount int
+	var panelButtonEdits int
+	var firstAction string
+
+	s, _ := discordgo.New("Bot mock-token")
+	s.Client.Transport = common.MockRoundTripper(func(req *http.Request) (*http.Response, error) {
+		path := req.URL.Path
+		bodyBytes, _ := io.ReadAll(req.Body)
+		bodyStr := string(bodyBytes)
+
+		mu.Lock()
+		switch {
+		case req.Method == http.MethodPost && strings.Contains(path, "/interactions/") && strings.HasSuffix(path, "/callback"):
+			if strings.Contains(bodyStr, `"type":5`) {
+				deferAckCount++
+				if firstAction == "" {
+					firstAction = "defer"
+				}
+			}
+		case req.Method == http.MethodPost && strings.Contains(path, "/channels/ch_general/messages"):
+			generalWelcomeCount++
+			if firstAction == "" {
+				firstAction = "general_welcome"
+			}
+		case req.Method == http.MethodPost && strings.Contains(path, "/channels/ch_id_verify_dup/messages"):
+			ticketConfirmCount++
+		case req.Method == http.MethodPatch && strings.Contains(path, "/channels/ch_id_verify_dup/messages/msg_panel_dup"):
+			panelButtonEdits++
+		}
+		mu.Unlock()
+
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"id":"msg_ok"}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+
+	makeApproveClick := func(intID string) *discordgo.InteractionCreate {
+		return &discordgo.InteractionCreate{
+			Interaction: &discordgo.Interaction{
+				ID:        intID,
+				Token:     "tok_" + intID,
+				GuildID:   "guild_dup",
+				ChannelID: "ch_id_verify_dup",
+				Type:      discordgo.InteractionMessageComponent,
+				Message:   &discordgo.Message{ID: "msg_panel_dup"},
+				Member: &discordgo.Member{
+					User:  &discordgo.User{ID: "helper_1"},
+					Roles: []string{"role_helper"},
+				},
+				Data: discordgo.MessageComponentInteractionData{
+					CustomID: "btn_id_verify_approve:applicant_dup",
+				},
+			},
+		}
+	}
+
+	// Simulate clicking Approve twice (e.g. reviewer double-clicks or clicks again)
+	h.HandleComponentInteraction(s, makeApproveClick("int_click_1"))
+	h.HandleComponentInteraction(s, makeApproveClick("int_click_2"))
+
+	mu.Lock()
+	defer mu.Unlock()
+	if firstAction != "defer" {
+		t.Errorf("expected interaction to be deferred BEFORE sending roles/welcome messages, first action was %q", firstAction)
+	}
+	if deferAckCount != 2 {
+		t.Errorf("expected both clicks to receive immediate deferred ACKs, got %d", deferAckCount)
+	}
+	if generalWelcomeCount != 1 {
+		t.Fatalf("expected #general welcome message to be posted EXACTLY ONCE on double-click, got %d", generalWelcomeCount)
+	}
+	if ticketConfirmCount != 1 {
+		t.Errorf("expected approval confirmation embed in ticket channel once, got %d", ticketConfirmCount)
+	}
+	if panelButtonEdits != 1 {
+		t.Errorf("expected ticket panel buttons to be disabled once, got %d edits", panelButtonEdits)
+	}
+}
+

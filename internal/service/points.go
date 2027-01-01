@@ -290,6 +290,51 @@ func (s *PointsService) AwardActivity(
 	return res, nil
 }
 
+// AwardChallengePoints awards points for Tasking Challenge daily approvals (+5) or
+// full 30-day completion bonuses (+50), syncing community level roles and logging to the points audit channel.
+func (s *PointsService) AwardChallengePoints(
+	ctx context.Context,
+	guildID, userID, actorID, activityKey string,
+	points int,
+	reason string,
+) (*domain.AwardResult, error) {
+	guildID = strings.TrimSpace(guildID)
+	userID = strings.TrimSpace(userID)
+	actorID = strings.TrimSpace(actorID)
+	if guildID == "" || userID == "" {
+		return nil, domain.ErrTargetUserRequired
+	}
+	if points <= 0 {
+		return nil, domain.ErrInvalidPointsAmount
+	}
+	if strings.TrimSpace(activityKey) == "" {
+		activityKey = domain.ActivityTaskingChallengeDaily
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = domain.FormatActivityLabel(activityKey)
+	}
+
+	res, err := s.repo.ApplyPointsTransaction(ctx, guildID, userID, actorID, activityKey, points, reason, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	delete(s.pausedPerks, guildID+":"+userID)
+	s.mu.Unlock()
+
+	s.logSystemAudit(ctx, actorID, userID, fmt.Sprintf(
+		"points_challenge:%s +%d (total=%d, level=%d, note=%q)",
+		activityKey, points, res.Member.Points, res.NewLevel, reason,
+	))
+
+	s.SyncMemberLevelRoles(guildID, userID, res.NewLevel)
+	s.postAuditEmbed(res, actorID)
+
+	return res, nil
+}
+
 // AdjustPoints adds or removes points as a manual staff review/adjustment.
 // Per Kink Utopia rules, once a level is unlocked it remains unlocked even if points are removed.
 func (s *PointsService) AdjustPoints(

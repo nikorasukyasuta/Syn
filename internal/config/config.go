@@ -29,6 +29,7 @@ type Config struct {
 	SafewordEmoji            string   // Optional: Reaction emoji that triggers RED (defaults to "🛑")
 	DatabaseURL              string   // Full PostgreSQL connection string
 	AssetsDir                string
+	ChallengesAssetsDir      string // Optional: Local directory holding temporary monthly challenge day photos (default: "assets/challenges")
 	LogLevel                 string
 	LogFilePath              string
 	LogMaxSizeMB             int
@@ -40,6 +41,7 @@ type Config struct {
 	AnnouncementChannelID    string // Optional: Channel ID where bot update announcements are posted
 	HoneypotChannelID        string // Optional: Channel ID for the Honeypot spam trap channel
 	QuoteChannelID           string // Optional: Channel ID for the Questionable Quotes Hall of Fame channel
+	ShameBoardChannelID      string // Optional: Channel ID for the Shame Board moderation transparency channel
 	TempVCCreateChannelID    string // Optional: "Create VC" voice channel; joining it spawns a temporary voice channel
 	WelcomeChannelID         string   // Optional: Channel where new members get a welcome message
 	RolesChannelID           string   // Optional: Reaction role (personal roles) channel linked from the welcome message
@@ -221,6 +223,7 @@ type DiscordIDs struct {
 	AnnouncementChannelID string   `json:"announcement_channel_id,omitempty"`
 	HoneypotChannelID     string   `json:"honeypot_channel_id,omitempty"`
 	QuoteChannelID        string   `json:"quote_channel_id,omitempty"`
+	ShameBoardChannelID   string   `json:"shame_board_channel_id,omitempty"`
 	TempVCCreateChannelID string   `json:"temp_vc_create_channel_id,omitempty"`
 	WelcomeChannelID      string   `json:"welcome_channel_id,omitempty"`
 	RolesChannelID        string   `json:"roles_channel_id,omitempty"`
@@ -263,6 +266,7 @@ type DiscordIDs struct {
 		AnnouncementChannelID string `json:"announcement_channel_id,omitempty"`
 		HoneypotChannelID     string `json:"honeypot_channel_id,omitempty"`
 		QuoteChannelID        string `json:"quote_channel_id,omitempty"`
+		ShameBoardChannelID   string `json:"shame_board_channel_id,omitempty"`
 		TempVCCreateChannelID string `json:"temp_vc_create_channel_id,omitempty"`
 		WelcomeChannelID      string `json:"welcome_channel_id,omitempty"`
 		RolesChannelID        string `json:"roles_channel_id,omitempty"`
@@ -362,6 +366,9 @@ func LoadDiscordIDsFile(filePath string) (*DiscordIDs, error) {
 	}
 	if ids.QuoteChannelID == "" && ids.Channels.QuoteChannelID != "" {
 		ids.QuoteChannelID = ids.Channels.QuoteChannelID
+	}
+	if ids.ShameBoardChannelID == "" && ids.Channels.ShameBoardChannelID != "" {
+		ids.ShameBoardChannelID = ids.Channels.ShameBoardChannelID
 	}
 	if ids.TempVCCreateChannelID == "" && ids.Channels.TempVCCreateChannelID != "" {
 		ids.TempVCCreateChannelID = ids.Channels.TempVCCreateChannelID
@@ -482,6 +489,7 @@ func Load() (*Config, error) {
 	announcementChan := ""
 	honeypotChan := ""
 	quoteChan := ""
+	shameBoardChan := ""
 	tempVCCreateChan := ""
 	welcomeChan := ""
 	rolesChan := ""
@@ -512,6 +520,7 @@ func Load() (*Config, error) {
 		announcementChan = fileIDs.AnnouncementChannelID
 		honeypotChan = fileIDs.HoneypotChannelID
 		quoteChan = fileIDs.QuoteChannelID
+		shameBoardChan = fileIDs.ShameBoardChannelID
 		tempVCCreateChan = fileIDs.TempVCCreateChannelID
 		welcomeChan = fileIDs.WelcomeChannelID
 		rolesChan = fileIDs.RolesChannelID
@@ -630,6 +639,12 @@ func Load() (*Config, error) {
 			quoteChan = strings.TrimSpace(os.Getenv("QUOTE_CHANNEL_ID"))
 		}
 	}
+	if shameBoardChan == "" {
+		shameBoardChan = strings.TrimSpace(os.Getenv("DISCORD_SHAME_BOARD_CHANNEL_ID"))
+		if shameBoardChan == "" {
+			shameBoardChan = strings.TrimSpace(os.Getenv("SHAME_BOARD_CHANNEL_ID"))
+		}
+	}
 
 	if tempVCCreateChan == "" {
 		tempVCCreateChan = strings.TrimSpace(os.Getenv("DISCORD_TEMP_VC_CREATE_CHANNEL_ID"))
@@ -701,6 +716,11 @@ func Load() (*Config, error) {
 	assetsDir := os.Getenv("ASSETS_DIR")
 	if assetsDir == "" {
 		assetsDir = "/app/assets/panels"
+	}
+
+	challengesAssetsDir := strings.TrimSpace(os.Getenv("CHALLENGES_ASSETS_DIR"))
+	if challengesAssetsDir == "" {
+		challengesAssetsDir = "assets/challenges"
 	}
 
 	logLevel := os.Getenv("LOG_LEVEL")
@@ -792,6 +812,7 @@ func Load() (*Config, error) {
 		DatabaseURL:              dbURL,
 		LogLevel:                 logLevel,
 		AssetsDir:                assetsDir,
+		ChallengesAssetsDir:      challengesAssetsDir,
 		LogFilePath:              logFilePath,
 		LogMaxSizeMB:             logMaxSize,
 		LogMaxBackups:            logMaxBackups,
@@ -802,6 +823,7 @@ func Load() (*Config, error) {
 		AnnouncementChannelID:    announcementChan,
 		HoneypotChannelID:        honeypotChan,
 		QuoteChannelID:           quoteChan,
+		ShameBoardChannelID:      shameBoardChan,
 		TempVCCreateChannelID:    tempVCCreateChan,
 		WelcomeChannelID:         welcomeChan,
 		RolesChannelID:           rolesChan,

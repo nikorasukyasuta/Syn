@@ -63,6 +63,45 @@ func RequireRoles(allowedRoleIDs []string, logger *slog.Logger, next Interaction
 	}
 }
 
+// RequireRolesOrModerator restricts command execution to members holding at least one
+// configured Staff role OR Discord moderation permissions (Administrator, Moderate Members,
+// Kick Members, Ban Members, or Manage Messages).
+func RequireRolesOrModerator(allowedRoleIDs []string, logger *slog.Logger, next InteractionHandlerFunc) InteractionHandlerFunc {
+	roleSet := make(map[string]struct{}, len(allowedRoleIDs))
+	for _, id := range allowedRoleIDs {
+		roleSet[id] = struct{}{}
+	}
+	const modPerms = discordgo.PermissionAdministrator |
+		discordgo.PermissionModerateMembers |
+		discordgo.PermissionKickMembers |
+		discordgo.PermissionBanMembers |
+		discordgo.PermissionManageMessages
+
+	return func(s *discordgo.Session, i *discordgo.InteractionCreate) {
+		if i.GuildID == "" || i.Member == nil || i.Member.User == nil {
+			respondForbidden(s, i, "This command can only be used inside the server.")
+			return
+		}
+
+		if !HasAnyRole(i.Member.Roles, roleSet) && (i.Member.Permissions&modPerms) == 0 {
+			cmdName := ""
+			if data, ok := i.Data.(discordgo.ApplicationCommandInteractionData); ok {
+				cmdName = data.Name
+			}
+
+			logger.Warn("unauthorized moderator command attempt blocked at middleware",
+				"user_id", i.Member.User.ID,
+				"username", i.Member.User.Username,
+				"command", cmdName,
+			)
+			respondForbidden(s, i, "⛔ Access Denied: Only **Server Staff** and **Moderators** can run this command.")
+			return
+		}
+
+		next(s, i)
+	}
+}
+
 // RequireAdmin restricts command execution exclusively to Discord Server Administrators
 // (members with the PermissionAdministrator bitmask or server ownership).
 func RequireAdmin(logger *slog.Logger, next InteractionHandlerFunc) InteractionHandlerFunc {

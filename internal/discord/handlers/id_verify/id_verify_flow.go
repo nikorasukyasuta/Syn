@@ -107,7 +107,11 @@ func (h *IDVerifyHandler) executeApprove(
 	targetUserID, channelID, notes string,
 	fromButton bool,
 ) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Immediately acknowledge the interaction as deferred so Discord's strict 3-second
+	// interaction timeout never drops the ticket response while roles/welcome messages are sent.
+	h.deferEphemeral(s, i)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	guildID := i.GuildID
@@ -123,7 +127,7 @@ func (h *IDVerifyHandler) executeApprove(
 	}
 
 	if targetUserID == "" {
-		h.respondEphemeral(s, i, "❌ Please specify a `member` or run `/id-verify approve` inside an active `id-verify-*` channel.")
+		h.finishDeferredEphemeral(s, i, "❌ Please specify a `member` or run `/id-verify approve` inside an active `id-verify-*` channel.")
 		return
 	}
 
@@ -134,15 +138,25 @@ func (h *IDVerifyHandler) executeApprove(
 
 	ver, req, err := h.svc.Approve(ctx, guildID, i.Member.User.ID, i.Member.Roles, targetUserID, channelID, notes)
 	if err != nil {
-		h.respondEphemeral(s, i, fmt.Sprintf("❌ Approval failed: %v", err))
+		if errors.Is(err, domain.ErrIDVerifyAlreadyReviewed) {
+			h.finishDeferredEphemeral(s, i, "⚠️ This ID verification request has already been reviewed.")
+			return
+		}
+		h.finishDeferredEphemeral(s, i, fmt.Sprintf("❌ Approval failed: %v", err))
 		return
 	}
 
+	// Immediately disable the ticket's review buttons so reviewers cannot accidentally double-click
+	// while roles and the #general welcome post are being sent.
+	if fromButton && i.Message != nil && i.Message.ID != "" {
+		h.disableTicketPanelButtons(s, i.ChannelID, i.Message, ver.DiscordUserID)
+	}
+
 	if h.verifyHandler != nil {
-		// Execute the exact /verify-member workflow (removes Unverified, grants IDVerified,
-		// syncs Kink Utopia Community Level roles, and posts welcome message in #general)
-		if _, vErr := h.verifyHandler.VerifyMemberCore(ctx, s, guildID, i.Member.User.ID, i.Member.Roles, ver.DiscordUserID); vErr != nil {
-			h.respondEphemeral(s, i, fmt.Sprintf("⚠️ %v", vErr))
+		// Execute the exact /verify-member role & welcome workflow (removes Unverified, grants IDVerified,
+		// syncs Kink Utopia Community Level roles, and posts a deduplicated welcome message in #general).
+		if _, vErr := h.verifyHandler.SyncVerifiedMemberRolesAndWelcome(ctx, s, guildID, ver.DiscordUserID, true); vErr != nil {
+			h.finishDeferredEphemeral(s, i, fmt.Sprintf("⚠️ %v", vErr))
 			return
 		}
 		if h.cfg != nil && h.cfg.VerifiedRoleID != "" && h.cfg.VerifiedRoleID != h.idVerifiedRoleID() {
@@ -177,7 +191,7 @@ func (h *IDVerifyHandler) executeApprove(
 					"role_id", idRoleID,
 					"error", aErr,
 				)
-				h.respondEphemeral(s, i, "⚠️ Database updated, but failed to assign Discord ID Verified role. Check bot role hierarchy.")
+				h.finishDeferredEphemeral(s, i, "⚠️ Database updated, but failed to assign Discord ID Verified role. Check bot role hierarchy.")
 				return
 			}
 		}
@@ -213,7 +227,7 @@ func (h *IDVerifyHandler) executeApprove(
 	// 4. Log approval to staff log channel
 	h.logIDVerifyEvent(s, guildID, "✅ 18+ ID Verification Approved", 0x2ECC71, ver.DiscordUserID, i.Member.User.ID, reviewNotes)
 
-	// 5. If associated with an id-verify channel, notify and purge channel in 5 seconds so ID photos are never retained
+	// 5. If associated with an id-verify channel, notify directly in the ticket channel and purge in 5 seconds
 	if req != nil && req.ChannelID != "" {
 		approveEmbed := &discordgo.MessageEmbed{
 			Title: "✅ 18+ ID Verification Approved",
@@ -227,17 +241,15 @@ func (h *IDVerifyHandler) executeApprove(
 			Timestamp: time.Now().UTC().Format(time.RFC3339),
 		}
 
-		if fromButton || req.ChannelID == i.ChannelID {
-			_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-				Type: discordgo.InteractionResponseChannelMessageWithSource,
-				Data: &discordgo.InteractionResponseData{
-					Embeds: []*discordgo.MessageEmbed{approveEmbed},
-				},
-			})
-		} else {
-			_, _ = s.ChannelMessageSendEmbed(req.ChannelID, approveEmbed)
-			h.respondEphemeral(s, i, fmt.Sprintf("✅ Approved 18+ ID verification for <@%s> (granted Verified & ID Verified roles) and scheduled <#%s> for deletion.", ver.DiscordUserID, req.ChannelID))
+		if _, sendErr := s.ChannelMessageSendEmbed(req.ChannelID, approveEmbed); sendErr != nil {
+			h.logger.Warn("failed to post approval confirmation embed in ID verification channel", "channel_id", req.ChannelID, "error", sendErr)
 		}
+
+		h.finishDeferredEphemeral(s, i, fmt.Sprintf(
+			"✅ Approved 18+ ID verification for <@%s> (granted Verified & ID Verified roles). <#%s> will be permanently deleted in 5 seconds.",
+			ver.DiscordUserID,
+			req.ChannelID,
+		))
 
 		chToDelete := req.ChannelID
 		time.AfterFunc(5*time.Second, func() {
@@ -248,7 +260,7 @@ func (h *IDVerifyHandler) executeApprove(
 		return
 	}
 
-	h.respondEphemeral(s, i, fmt.Sprintf("✅ Successfully approved 18+ ID verification for <@%s> and granted the Verified and ID Verified roles.", ver.DiscordUserID))
+	h.finishDeferredEphemeral(s, i, fmt.Sprintf("✅ Successfully approved 18+ ID verification for <@%s> and granted the Verified and ID Verified roles.", ver.DiscordUserID))
 }
 
 // CompletePendingTicketFromVerifyCommand is invoked when /verify-member is executed so that if the
@@ -302,7 +314,9 @@ func (h *IDVerifyHandler) executeDeny(
 	targetUserID, channelID, reason string,
 	fromModal bool,
 ) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	h.deferEphemeral(s, i)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	guildID := i.GuildID
@@ -313,14 +327,14 @@ func (h *IDVerifyHandler) executeDeny(
 	req, err := h.svc.Deny(ctx, guildID, i.Member.User.ID, i.Member.Roles, targetUserID, channelID, reason)
 	if err != nil {
 		if errors.Is(err, domain.ErrIDVerifyRequestNotFound) {
-			h.respondEphemeral(s, i, "❌ No active pending ID verification request found for this channel or member.")
+			h.finishDeferredEphemeral(s, i, "❌ No active pending ID verification request found for this channel or member.")
 			return
 		}
 		if errors.Is(err, domain.ErrIDVerifyAlreadyReviewed) {
-			h.respondEphemeral(s, i, "⚠️ This ID verification request has already been reviewed.")
+			h.finishDeferredEphemeral(s, i, "⚠️ This ID verification request has already been reviewed.")
 			return
 		}
-		h.respondEphemeral(s, i, fmt.Sprintf("❌ Denial failed: %v", err))
+		h.finishDeferredEphemeral(s, i, fmt.Sprintf("❌ Denial failed: %v", err))
 		return
 	}
 
@@ -341,23 +355,88 @@ func (h *IDVerifyHandler) executeDeny(
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 	}
 
-	if fromModal || req.ChannelID == i.ChannelID {
-		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Embeds: []*discordgo.MessageEmbed{denyEmbed},
-			},
-		})
-	} else {
-		_, _ = s.ChannelMessageSendEmbed(req.ChannelID, denyEmbed)
-		h.respondEphemeral(s, i, fmt.Sprintf("✅ Denied ID verification for <@%s> and scheduled <#%s> for deletion.", req.UserID, req.ChannelID))
+	if _, sendErr := s.ChannelMessageSendEmbed(req.ChannelID, denyEmbed); sendErr != nil {
+		h.logger.Warn("failed to post denial confirmation embed in ID verification channel", "channel_id", req.ChannelID, "error", sendErr)
 	}
+	h.finishDeferredEphemeral(s, i, fmt.Sprintf("✅ Denied ID verification for <@%s>. <#%s> will be permanently deleted in 5 seconds.", req.UserID, req.ChannelID))
 
 	chToDelete := req.ChannelID
 	time.AfterFunc(5*time.Second, func() {
 		if _, err := s.ChannelDelete(chToDelete); err != nil {
 			h.logger.Warn("failed to auto-delete denied ID verification channel", "channel_id", chToDelete, "error", err)
 		}
+	})
+}
+
+func (h *IDVerifyHandler) deferEphemeral(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	if s == nil || i == nil || i.Interaction == nil {
+		return
+	}
+	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseDeferredChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{
+			Flags: discordgo.MessageFlagsEphemeral,
+		},
+	})
+}
+
+func (h *IDVerifyHandler) finishDeferredEphemeral(s *discordgo.Session, i *discordgo.InteractionCreate, message string) {
+	if s == nil || i == nil || i.Interaction == nil {
+		return
+	}
+	msg := message
+	if _, err := s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
+		Content: &msg,
+	}); err != nil {
+		_, _ = s.FollowupMessageCreate(i.Interaction, true, &discordgo.WebhookParams{
+			Content: message,
+			Flags:   discordgo.MessageFlagsEphemeral,
+		})
+	}
+}
+
+func (h *IDVerifyHandler) disableTicketPanelButtons(s *discordgo.Session, channelID string, msg *discordgo.Message, userID string) {
+	if s == nil || channelID == "" || msg == nil || msg.ID == "" {
+		return
+	}
+	disabledControls := []discordgo.MessageComponent{
+		discordgo.ActionsRow{
+			Components: []discordgo.MessageComponent{
+				discordgo.Button{
+					CustomID: "btn_id_verify_approve:" + userID,
+					Label:    "Approved",
+					Style:    discordgo.SuccessButton,
+					Emoji:    &discordgo.ComponentEmoji{Name: "✅"},
+					Disabled: true,
+				},
+				discordgo.Button{
+					CustomID: "btn_id_verify_deny:" + userID,
+					Label:    "Deny",
+					Style:    discordgo.DangerButton,
+					Emoji:    &discordgo.ComponentEmoji{Name: "❌"},
+					Disabled: true,
+				},
+				discordgo.Button{
+					CustomID: "btn_id_verify_status:" + userID,
+					Label:    "Status",
+					Style:    discordgo.SecondaryButton,
+					Emoji:    &discordgo.ComponentEmoji{Name: "🔍"},
+					Disabled: true,
+				},
+				discordgo.Button{
+					CustomID: "btn_id_verify_revoke:" + userID,
+					Label:    "Revoke (18+)",
+					Style:    discordgo.SecondaryButton,
+					Emoji:    &discordgo.ComponentEmoji{Name: "🚫"},
+					Disabled: true,
+				},
+			},
+		},
+	}
+	_, _ = s.ChannelMessageEditComplex(&discordgo.MessageEdit{
+		Channel:    channelID,
+		ID:         msg.ID,
+		Components: &disabledControls,
 	})
 }
 
