@@ -19,7 +19,7 @@ func ChallengeCommandDefinition() *discordgo.ApplicationCommand {
 
 	return &discordgo.ApplicationCommand{
 		Name:         "challenge",
-		Description:  "View your Tasking Challenge 30-day progress and the community leaderboard",
+		Description:  "View your Tasking Challenge 31-day progress and the community leaderboard",
 		DMPermission: &dmPermission,
 		Options: []*discordgo.ApplicationCommandOption{
 			{
@@ -64,9 +64,9 @@ func ChallengeStaffCommandDefinition() *discordgo.ApplicationCommand {
 				Options: []*discordgo.ApplicationCommandOption{
 					{
 						Name:        "completion_role",
-						Description: "Role automatically granted upon completing all 30 days",
+						Description: "Completion role (defaults to finding or creating 'Utopia Ascendant')",
 						Type:        discordgo.ApplicationCommandOptionRole,
-						Required:    true,
+						Required:    false,
 					},
 					{
 						Name:        "forum_channel",
@@ -85,7 +85,7 @@ func ChallengeStaffCommandDefinition() *discordgo.ApplicationCommand {
 					},
 					{
 						Name:        "code_prefix",
-						Description: "Simple daily code prefix (defaults to 'JAN' -> JAN01..JAN30)",
+						Description: "Simple daily code prefix (defaults to 'JAN' -> JAN01..JAN31)",
 						Type:        discordgo.ApplicationCommandOptionString,
 						Required:    false,
 					},
@@ -97,7 +97,7 @@ func ChallengeStaffCommandDefinition() *discordgo.ApplicationCommand {
 					},
 					{
 						Name:        "total_days",
-						Description: "Total challenge days (defaults to 30)",
+						Description: "Total challenge days (defaults to 31)",
 						Type:        discordgo.ApplicationCommandOptionInteger,
 						MinValue:    &minDay,
 						MaxValue:    maxDay,
@@ -116,11 +116,12 @@ func ChallengeStaffCommandDefinition() *discordgo.ApplicationCommand {
 					},
 					{
 						Name:        "submissions_channel",
-						Description: "Optional override for separate Submissions text/forum channel",
+						Description: "Submissions channel (defaults to finding or creating 'Challenge Zone')",
 						Type:        discordgo.ApplicationCommandOptionChannel,
 						ChannelTypes: []discordgo.ChannelType{
-							discordgo.ChannelTypeGuildForum,
 							discordgo.ChannelTypeGuildText,
+							discordgo.ChannelTypeGuildForum,
+							discordgo.ChannelTypeGuildPublicThread,
 						},
 						Required: false,
 					},
@@ -158,7 +159,7 @@ func ChallengeStaffCommandDefinition() *discordgo.ApplicationCommand {
 				Options: []*discordgo.ApplicationCommandOption{
 					{
 						Name:        "day",
-						Description: "Challenge day number (1–30)",
+						Description: "Challenge day number (1–31)",
 						Type:        discordgo.ApplicationCommandOptionInteger,
 						MinValue:    &minDay,
 						MaxValue:    maxDay,
@@ -184,7 +185,7 @@ func ChallengeStaffCommandDefinition() *discordgo.ApplicationCommand {
 					},
 					{
 						Name:        "code",
-						Description: "Optional custom simple code for this day (defaults to JAN01..JAN30)",
+						Description: "Optional custom simple code for this day (defaults to JAN01..JAN31)",
 						Type:        discordgo.ApplicationCommandOptionString,
 						Required:    false,
 					},
@@ -211,13 +212,18 @@ func ChallengeStaffCommandDefinition() *discordgo.ApplicationCommand {
 				Type:        discordgo.ApplicationCommandOptionSubCommand,
 			},
 			{
+				Name:        "sync-photos",
+				Description: "Re-scan the server challenge folder for newly added day photos",
+				Type:        discordgo.ApplicationCommandOptionSubCommand,
+			},
+			{
 				Name:        "pending",
 				Description: "List all unreviewed challenge submissions with jump links",
 				Type:        discordgo.ApplicationCommandOptionSubCommand,
 			},
 			{
 				Name:        "grant-day",
-				Description: "Manually approve a day for a member (+5 pts and 30/30 completion check)",
+				Description: "Manually approve a day for a member (+5 pts and 31/31 completion check)",
 				Type:        discordgo.ApplicationCommandOptionSubCommand,
 				Options: []*discordgo.ApplicationCommandOption{
 					{
@@ -228,7 +234,7 @@ func ChallengeStaffCommandDefinition() *discordgo.ApplicationCommand {
 					},
 					{
 						Name:        "day",
-						Description: "Challenge day number to mark complete (1–30)",
+						Description: "Challenge day number to mark complete (1–31)",
 						Type:        discordgo.ApplicationCommandOptionInteger,
 						MinValue:    &minDay,
 						MaxValue:    maxDay,

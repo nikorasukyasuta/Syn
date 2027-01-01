@@ -108,6 +108,8 @@ func (h *ChallengeHandler) HandleChallengeStaffCommand(s *discordgo.Session, i *
 		h.handleStaffPostNow(s, i, subCmd)
 	case "post-guide":
 		h.handleStaffPostGuide(s, i)
+	case "sync-photos":
+		h.handleStaffSyncPhotos(s, i)
 	case "pending":
 		h.handleStaffPending(s, i)
 	case "grant-day":
@@ -231,23 +233,34 @@ func (h *ChallengeHandler) handleStaffSetup(
 		}
 	}
 
-	// Default to the "january-challange" Discord Forum channel (finding or auto-creating it)
+	// Default prompts to the "january-challange" Forum channel and submissions to "Challenge Zone"
+	// (discovering existing channels/threads or auto-creating them if missing).
 	var createdForum bool
-	if params.PromptsChannelID == "" || params.SubmissionsChannelID == "" {
-		resolvedForumID, wasCreated, fErr := h.EnsureChallengeForum(s, guildID, forumID)
+	var createdSubs bool
+	var parentCategoryID string
+	if params.PromptsChannelID == "" {
+		resolvedForumID, parentCatID, wasCreated, fErr := h.EnsureChallengeForum(s, guildID, forumID)
 		if fErr != nil {
 			h.finishDeferredEphemeral(s, i, fmt.Sprintf("❌ Failed preparing the `%s` Forum channel: %v", DefaultChallengeForumName, fErr))
 			return
 		}
 		createdForum = wasCreated
-		if params.PromptsChannelID == "" {
-			params.PromptsChannelID = resolvedForumID
-		}
-		if params.SubmissionsChannelID == "" {
-			params.SubmissionsChannelID = resolvedForumID
-		}
+		parentCategoryID = parentCatID
+		params.PromptsChannelID = resolvedForumID
 	} else if forumID != "" {
 		h.ensureForumTags(s, forumID)
+	}
+
+	if params.SubmissionsChannelID == "" {
+		resolvedSubsID, wasSubsCreated, sErr := h.EnsureSubmissionsChannel(s, guildID, parentCategoryID, params.PromptsChannelID, "")
+		if sErr != nil {
+			h.finishDeferredEphemeral(s, i, fmt.Sprintf("❌ Failed preparing the `Challenge Zone` submissions channel: %v", sErr))
+			return
+		}
+		createdSubs = wasSubsCreated
+		params.SubmissionsChannelID = resolvedSubsID
+	} else if h.isForumChannel(s, params.SubmissionsChannelID) {
+		h.ensureForumTags(s, params.SubmissionsChannelID)
 	}
 
 	if opt := opts["completion_role"]; opt != nil {
@@ -255,6 +268,15 @@ func (h *ChallengeHandler) handleStaffSetup(
 			params.CompletionRoleID = raw
 		}
 	}
+	var createdRole bool
+	resolvedRoleID, wasRoleCreated, rErr := h.EnsureCompletionRole(s, guildID, params.CompletionRoleID)
+	if rErr != nil {
+		h.finishDeferredEphemeral(s, i, fmt.Sprintf("❌ Failed preparing the `%s` completion role: %v", domain.DefaultChallengeCompletionRoleName, rErr))
+		return
+	}
+	params.CompletionRoleID = resolvedRoleID
+	createdRole = wasRoleCreated
+
 	if opt := opts["title"]; opt != nil {
 		params.Title = opt.StringValue()
 	}
@@ -289,30 +311,51 @@ func (h *ChallengeHandler) handleStaffSetup(
 		guideNote = fmt.Sprintf("✅ Posted & pinned the **How to Participate & Points Guide** in <#%s>.", ch.PromptsChannelID)
 	}
 
-	channelSummary := fmt.Sprintf("• **Daily Prompts Channel:** <#%s>\n• **Submissions Channel:** <#%s>", ch.PromptsChannelID, ch.SubmissionsChannelID)
+	promptsCreatedNote := ""
+	if createdForum {
+		promptsCreatedNote = " *(auto-created!)*"
+	}
+	subsCreatedNote := ""
+	if createdSubs {
+		subsCreatedNote = " *(auto-created!)*"
+	}
+	channelSummary := fmt.Sprintf(
+		"• **Daily Prompts Forum:** <#%s>%s\n• **Submissions Channel (Challenge Zone):** <#%s>%s",
+		ch.PromptsChannelID, promptsCreatedNote, ch.SubmissionsChannelID, subsCreatedNote,
+	)
 	if ch.PromptsChannelID == ch.SubmissionsChannelID {
-		createdNote := ""
-		if createdForum {
-			createdNote = " *(auto-created!)*"
-		}
-		channelSummary = fmt.Sprintf("• **Challenge Forum:** <#%s>%s", ch.PromptsChannelID, createdNote)
+		channelSummary = fmt.Sprintf("• **Challenge Forum:** <#%s>%s", ch.PromptsChannelID, promptsCreatedNote)
+	}
+
+	roleCreatedNote := ""
+	if createdRole {
+		roleCreatedNote = " *(auto-created!)*"
 	}
 
 	readyPhotos := h.svc.CountReadyPhotos(ch, days)
+	partialNote := ""
+	if readyPhotos < ch.TotalDays {
+		partialNote = fmt.Sprintf(
+			"\n📸 **Partial Photo Set Ready (`%d / %d`):** You can start the challenge right now! Add remaining photos (`03_-_...png`..`%02d_-_...png`) to `%s` or via `/challenge-staff set-day` anytime before each future day posts.",
+			readyPhotos, ch.TotalDays, ch.TotalDays, ch.AssetsDir,
+		)
+	}
+
 	h.finishDeferredEphemeral(s, i, fmt.Sprintf(
 		"🌙 **%s** configured!\n"+
 			"%s\n"+
-			"• **Completion Role:** <@&%s>\n"+
+			"• **Completion Role:** <@&%s>%s\n"+
 			"• **Daily Codes:** `%s` – `%s`\n"+
-			"• **Server Photo Folder:** `%s` (**%d / %d** photos detected)\n"+
-			"• **Submission Window:** **%d days** (Catch-Up off; Admin can enable via `/challenge-admin catchup`)\n\n"+
+			"• **Server Photo Folder:** `%s` (**%d / %d** photos currently loaded)\n"+
+			"• **Submission Window:** **%d days** (Catch-Up off; Admin can enable via `/challenge-admin catchup`)\n"+
 			"%s\n\n"+
-			"Next: Drop photos (e.g. `01_-_Behind_the_Identity.png` or `day01.png`) in `%s` or upload them via `/challenge-staff set-day`, then run `/challenge-staff start post_time:<HH:MM> timezone:<TZ>`!",
-		ch.Title, channelSummary, ch.CompletionRoleID,
+			"%s\n\n"+
+			"Next: Run `/challenge-staff start post_time:<HH:MM> timezone:<TZ>` whenever you're ready to launch!",
+		ch.Title, channelSummary, ch.CompletionRoleID, roleCreatedNote,
 		domain.DefaultChallengeDayCode(ch.CodePrefix, 1),
 		domain.DefaultChallengeDayCode(ch.CodePrefix, ch.TotalDays),
 		ch.AssetsDir, readyPhotos, ch.TotalDays, ch.WindowDays,
-		guideNote, ch.AssetsDir,
+		partialNote, guideNote,
 	))
 }
 
@@ -506,6 +549,23 @@ func (h *ChallengeHandler) handleStaffPostGuide(s *discordgo.Session, i *discord
 	h.finishDeferredEphemeral(s, i, fmt.Sprintf("✅ Posted/updated and pinned the How-to-Participate & Points Guide in <#%s>.", ch.PromptsChannelID))
 }
 
+func (h *ChallengeHandler) handleStaffSyncPhotos(s *discordgo.Session, i *discordgo.InteractionCreate) {
+	h.deferEphemeral(s, i)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	ch, days, newlyLinked, err := h.svc.SyncDiscoveredPhotos(ctx, h.resolveGuildID(i.GuildID))
+	if err != nil {
+		h.finishDeferredEphemeral(s, i, fmt.Sprintf("❌ %v", err))
+		return
+	}
+	ready := h.svc.CountReadyPhotos(ch, days)
+	h.finishDeferredEphemeral(s, i, fmt.Sprintf(
+		"📸 Scanned `%s`: **%d / %d** day photos ready (**%d** newly linked/updated). If a due day was waiting on a photo, the scheduler will post it within 30 seconds!",
+		ch.AssetsDir, ready, ch.TotalDays, newlyLinked,
+	))
+}
+
 func (h *ChallengeHandler) handleStaffPending(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
@@ -565,12 +625,12 @@ func (h *ChallengeHandler) handleStaffStatus(s *discordgo.Session, i *discordgo.
 	defer cancel()
 
 	guildID := h.resolveGuildID(i.GuildID)
-	ch, err := h.svc.GetChallenge(ctx, guildID)
+	// Sync any photos dropped into the server folder since setup before reporting status
+	ch, days, _, err := h.svc.SyncDiscoveredPhotos(ctx, guildID)
 	if err != nil {
 		common.RespondEphemeral(s, i, fmt.Sprintf("ℹ️ %v (run `/challenge-staff setup` to create one).", err))
 		return
 	}
-	days, _ := h.svc.ListDays(ctx, ch.ID)
 	_, pendingSubs, _ := h.svc.ListPendingSubmissions(ctx, guildID, 100)
 	readyPhotos := h.svc.CountReadyPhotos(ch, days)
 

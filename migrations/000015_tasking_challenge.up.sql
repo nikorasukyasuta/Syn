@@ -1,16 +1,16 @@
 -- 000015_tasking_challenge.up.sql
--- Monthly Tasking Challenge (e.g. January 30-Day Tasking Challenge):
--- scheduled daily photo prompts with simple codes, dedicated submissions channel
+-- Monthly Tasking Challenge (e.g. January 31-Day Tasking Challenge):
+-- scheduled daily photo prompts with simple codes, dedicated submissions channel/forum
 -- with discussion threads, indefinite staff Approve/Deny review buttons,
 -- +5 points per approved day, 2-day rolling window with Admin-only catch-up toggle,
--- and immediate Completion Role + 50 bonus points on 30/30 completion.
+-- and immediate Utopia Ascendant role + 50 bonus points on 31/31 completion.
 
 CREATE TABLE IF NOT EXISTS tasking_challenges (
     id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     guild_id                TEXT NOT NULL,
     slug                    TEXT NOT NULL,
     title                   TEXT NOT NULL,
-    total_days              INT NOT NULL DEFAULT 30,
+    total_days              INT NOT NULL DEFAULT 31,
     prompts_channel_id      TEXT NOT NULL,
     submissions_channel_id  TEXT NOT NULL,
     completion_role_id      TEXT NOT NULL DEFAULT '',

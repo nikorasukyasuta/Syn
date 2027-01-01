@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +21,7 @@ import (
 	"syn/internal/discord/handlers/common"
 	"syn/internal/domain"
 	"syn/internal/service"
+	"sync"
 )
 
 type memChallengeRepo struct {
@@ -597,7 +597,7 @@ func TestChallengeHandler_JanuaryChallangeForumWorkflow(t *testing.T) {
 	})
 
 	// 1. Auto-create "january-challange" Forum channel
-	forumID, wasCreated, err := h.EnsureChallengeForum(s, "guild_forum", "")
+	forumID, _, wasCreated, err := h.EnsureChallengeForum(s, "guild_forum", "")
 	if err != nil {
 		t.Fatalf("EnsureChallengeForum failed: %v", err)
 	}
@@ -703,5 +703,156 @@ func TestChallengeHandler_JanuaryChallangeForumWorkflow(t *testing.T) {
 	}
 	if got := pts.totals["user_forum_1"]; got != 55 {
 		t.Errorf("expected 55 points (5 daily + 50 completion bonus), got %d", got)
+	}
+}
+
+func TestChallengeHandler_UtopiaAscendantChallengeZoneAndPartialPhotos(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	repo := newMemChallengeRepo()
+	tmpDir := t.TempDir()
+
+	// Only 2 of 31 photos exist initially!
+	janDir := filepath.Join(tmpDir, "january")
+	_ = os.MkdirAll(janDir, 0o755)
+	_ = os.WriteFile(filepath.Join(janDir, "01_-_Behind_the_Identity.png"), []byte("img1"), 0o644)
+	_ = os.WriteFile(filepath.Join(janDir, "02_-_Yes_No_Maybe.png"), []byte("img2"), 0o644)
+
+	svc := service.NewChallengeService(repo, nil, nil, []string{"role_staff"}, tmpDir, logger)
+	currentNow := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	svc.SetNow(func() time.Time { return currentNow })
+
+	cfg := &config.Config{GuildID: "guild_partial"}
+	resCache := cache.NewResourceCache(logger)
+	h := challenge.NewChallengeHandler(svc, cfg, resCache, logger)
+
+	var mu sync.Mutex
+	var createdRoleName string
+	var postedForumTitles []string
+
+	s, _ := discordgo.New("Bot mock-token")
+	s.Client.Transport = common.MockRoundTripper(func(req *http.Request) (*http.Response, error) {
+		path := req.URL.Path
+		bodyBytes, _ := io.ReadAll(req.Body)
+		bodyStr := string(bodyBytes)
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		switch {
+		case req.Method == http.MethodGet && strings.HasSuffix(path, "/guilds/guild_partial/roles"):
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`[]`)),
+				Header:     make(http.Header),
+			}, nil
+		case req.Method == http.MethodPost && strings.HasSuffix(path, "/guilds/guild_partial/roles"):
+			if strings.Contains(bodyStr, "Utopia Ascendant") {
+				createdRoleName = "Utopia Ascendant"
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"id":"role_utopia_ascendant","name":"Utopia Ascendant"}`)),
+				Header:     make(http.Header),
+			}, nil
+		case req.Method == http.MethodGet && strings.HasSuffix(path, "/guilds/guild_partial/channels"):
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`[{"id":"ch_challenge_zone","name":"💬・Challenge Zone","type":0}]`)),
+				Header:     make(http.Header),
+			}, nil
+		case req.Method == http.MethodGet && strings.HasSuffix(path, "/channels/forum_jan_partial"):
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"id":"forum_jan_partial","name":"january-challange","type":15,"available_tags":[]}`)),
+				Header:     make(http.Header),
+			}, nil
+		case req.Method == http.MethodPost && strings.HasSuffix(path, "/channels/forum_jan_partial/threads"):
+			postedForumTitles = append(postedForumTitles, bodyStr)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(fmt.Sprintf(`{"id":"th_%d","parent_id":"forum_jan_partial","type":11}`, len(postedForumTitles)))),
+				Header:     make(http.Header),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"id":"ok"}`)),
+			Header:     make(http.Header),
+		}, nil
+	})
+
+	// 1. Auto-create "Utopia Ascendant" role when completion_role is omitted
+	roleID, roleCreated, err := h.EnsureCompletionRole(s, "guild_partial", "")
+	if err != nil {
+		t.Fatalf("EnsureCompletionRole failed: %v", err)
+	}
+	if !roleCreated || roleID != "role_utopia_ascendant" {
+		t.Fatalf("expected Utopia Ascendant role to be created, got id=%q created=%v", roleID, roleCreated)
+	}
+
+	// 1b. Discover existing "Challenge Zone" submissions channel automatically
+	subsChID, subsCreated, err := h.EnsureSubmissionsChannel(s, "guild_partial", "", "forum_jan_partial", "")
+	if err != nil {
+		t.Fatalf("EnsureSubmissionsChannel failed: %v", err)
+	}
+	if subsCreated || subsChID != "ch_challenge_zone" {
+		t.Fatalf("expected existing 'Challenge Zone' channel ch_challenge_zone to be matched, got id=%q created=%v", subsChID, subsCreated)
+	}
+
+	// 2. Setup 31-day challenge (using default TotalDays=31) with only 2 photos present
+	ch, days, err := svc.SetupChallenge(ctx, service.ChallengeSetupParams{
+		GuildID:              "guild_partial",
+		PromptsChannelID:     "forum_jan_partial",
+		SubmissionsChannelID: subsChID,
+		CompletionRoleID:     roleID,
+		ActorID:              "staff_1",
+	})
+	if err != nil {
+		t.Fatalf("SetupChallenge with 2/31 photos failed: %v", err)
+	}
+	if ch.TotalDays != 31 || len(days) != 31 {
+		t.Fatalf("expected default 31 challenge days, got TotalDays=%d len=%d", ch.TotalDays, len(days))
+	}
+	if got := svc.CountReadyPhotos(ch, days); got != 2 {
+		t.Fatalf("expected 2/31 ready photos initially, got %d", got)
+	}
+
+	// 3. Start schedule at 12:00 UTC -> Day 1 posts on Jan 1, Day 2 posts on Jan 2
+	if _, _, err := svc.StartChallenge(ctx, "guild_partial", "12:00", "UTC", false, "staff_1"); err != nil {
+		t.Fatalf("StartChallenge failed: %v", err)
+	}
+
+	h.CheckDueDayOnce(ctx, s, "guild_partial") // Jan 1 12:00 -> posts Day 1
+	currentNow = time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	h.CheckDueDayOnce(ctx, s, "guild_partial") // Jan 2 12:00 -> posts Day 2
+
+	// 4. Jan 3 12:00 arrives BEFORE Day 3's photo has been uploaded -> scheduler must wait (NOT post empty!)
+	currentNow = time.Date(2027, 1, 3, 12, 0, 0, 0, time.UTC)
+	h.CheckDueDayOnce(ctx, s, "guild_partial")
+
+	mu.Lock()
+	countBeforeDay3Upload := len(postedForumTitles)
+	mu.Unlock()
+	if countBeforeDay3Upload != 2 {
+		t.Fatalf("expected only Days 1 & 2 posted while Day 3 photo is missing, got %d posts", countBeforeDay3Upload)
+	}
+
+	// 5. Later on Jan 3, staff adds 03_-_Third_Task.png to the server folder -> next tick auto-discovers & posts Day 3!
+	_ = os.WriteFile(filepath.Join(janDir, "03_-_Third_Task.png"), []byte("img3"), 0o644)
+	h.CheckDueDayOnce(ctx, s, "guild_partial")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if createdRoleName != "Utopia Ascendant" {
+		t.Errorf("expected role name 'Utopia Ascendant', got %q", createdRoleName)
+	}
+	if len(postedForumTitles) != 3 {
+		t.Fatalf("expected Day 3 to auto-post as soon as 03_-_Third_Task.png was added, got %d posts", len(postedForumTitles))
+	}
+	if !strings.Contains(postedForumTitles[2], "Third Task") {
+		t.Errorf("expected Day 3 post to auto-extract title 'Third Task', got %s", postedForumTitles[2])
 	}
 }

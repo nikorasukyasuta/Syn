@@ -6,6 +6,8 @@ import (
 	"unicode"
 
 	"github.com/bwmarrin/discordgo"
+
+	"syn/internal/domain"
 )
 
 const (
@@ -19,6 +21,59 @@ const (
 	ForumTagApproved      = "Approved"
 	ForumTagNeedsRevision = "Needs Revision"
 )
+
+// EnsureCompletionRole resolves an explicitly provided role ID, discovers an existing
+// "Utopia Ascendant" role in the guild, or auto-creates "Utopia Ascendant" if missing.
+func (h *ChallengeHandler) EnsureCompletionRole(
+	s *discordgo.Session,
+	guildID, providedRoleID string,
+) (roleID string, created bool, err error) {
+	if id := strings.TrimSpace(providedRoleID); id != "" {
+		return id, false, nil
+	}
+	if s == nil {
+		return "", false, nil
+	}
+
+	targetNorm := strings.ToLower(domain.DefaultChallengeCompletionRoleName)
+	if h.cache != nil {
+		if cachedID, ok := h.cache.GetRoleID(domain.DefaultChallengeCompletionRoleName); ok && cachedID != "" {
+			return cachedID, false, nil
+		}
+	}
+
+	if roles, rErr := s.GuildRoles(guildID); rErr == nil {
+		for _, r := range roles {
+			if r == nil {
+				continue
+			}
+			cleaned := strings.ToLower(strings.TrimSpace(r.Name))
+			if cleaned == targetNorm || strings.Contains(cleaned, targetNorm) {
+				if h.cache != nil {
+					h.cache.SetRole(r.ID, r.Name)
+				}
+				return r.ID, false, nil
+			}
+		}
+	}
+
+	color := 0xF1C40F // Gold
+	hoist := true
+	mentionable := false
+	newRole, err := s.GuildRoleCreate(guildID, &discordgo.RoleParams{
+		Name:        domain.DefaultChallengeCompletionRoleName,
+		Color:       &color,
+		Hoist:       &hoist,
+		Mentionable: &mentionable,
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("creating '%s' completion role: %w", domain.DefaultChallengeCompletionRoleName, err)
+	}
+	if h.cache != nil {
+		h.cache.SetRole(newRole.ID, newRole.Name)
+	}
+	return newRole.ID, true, nil
+}
 
 var defaultForumTags = []discordgo.ForumTag{
 	{Name: ForumTagGuide, Moderated: true, EmojiName: "📌"},
@@ -34,14 +89,18 @@ var defaultForumTags = []discordgo.ForumTag{
 func (h *ChallengeHandler) EnsureChallengeForum(
 	s *discordgo.Session,
 	guildID, providedForumID string,
-) (forumID string, created bool, err error) {
+) (forumID string, parentCategoryID string, created bool, err error) {
 	if s == nil {
-		return providedForumID, false, nil
+		return providedForumID, "", false, nil
 	}
 
 	if id := strings.TrimSpace(providedForumID); id != "" {
 		h.ensureForumTags(s, id)
-		return id, false, nil
+		var parentID string
+		if ch, cErr := s.Channel(id); cErr == nil && ch != nil {
+			parentID = ch.ParentID
+		}
+		return id, parentID, false, nil
 	}
 
 	// Search existing guild Forum channels for "january-challange" or "january-challenge"
@@ -53,7 +112,7 @@ func (h *ChallengeHandler) EnsureChallengeForum(
 			norm := normalizeForumName(ch.Name)
 			if norm == "january-challange" || norm == "january-challenge" || norm == "januarychallange" || norm == "januarychallenge" {
 				h.ensureForumTags(s, ch.ID)
-				return ch.ID, false, nil
+				return ch.ID, ch.ParentID, false, nil
 			}
 		}
 	}
@@ -62,17 +121,101 @@ func (h *ChallengeHandler) EnsureChallengeForum(
 	createdCh, err := s.GuildChannelCreateComplex(guildID, discordgo.GuildChannelCreateData{
 		Name:  DefaultChallengeForumName,
 		Type:  discordgo.ChannelTypeGuildForum,
-		Topic: "🌙 January 30-Day Tasking Challenge — Check the pinned Guide & Daily Prompts, then create a Forum Post starting with the Daily Code to submit!",
+		Topic: "🌙 January 31-Day Tasking Challenge — Check the pinned Guide & Daily Prompts here, then post your submission with the Daily Code in Challenge Zone!",
 	})
 	if err != nil {
-		return "", false, fmt.Errorf("creating '%s' forum channel: %w", DefaultChallengeForumName, err)
+		return "", "", false, fmt.Errorf("creating '%s' forum channel: %w", DefaultChallengeForumName, err)
 	}
 
 	h.ensureForumTags(s, createdCh.ID)
 	if h.cache != nil {
 		h.cache.SetChannel(createdCh.ID, createdCh.Name)
 	}
+	return createdCh.ID, createdCh.ParentID, true, nil
+}
+
+// EnsureSubmissionsChannel resolves an explicit submissions channel, discovers an existing
+// "Challenge Zone" / "challenge-zone" channel (Text channel, Forum channel, or Forum Post inside
+// january-challange), or creates a "#challenge-zone" text channel alongside the prompts forum.
+func (h *ChallengeHandler) EnsureSubmissionsChannel(
+	s *discordgo.Session,
+	guildID, parentCategoryID, promptsForumID, providedChannelID string,
+) (channelID string, created bool, err error) {
+	if id := strings.TrimSpace(providedChannelID); id != "" {
+		if h.isForumChannel(s, id) {
+			h.ensureForumTags(s, id)
+		}
+		return id, false, nil
+	}
+	if s == nil {
+		return "", false, nil
+	}
+
+	isChallengeZoneName := func(raw string) bool {
+		norm := normalizeForumName(raw)
+		norm = strings.ReplaceAll(norm, "_", "-")
+		return norm == "challenge-zone" || norm == "challengezone"
+	}
+
+	// 1. Check existing guild Text or Forum channels named "Challenge Zone" / "challenge-zone"
+	if channels, cErr := s.GuildChannels(guildID); cErr == nil {
+		for _, ch := range channels {
+			if ch == nil {
+				continue
+			}
+			if (ch.Type == discordgo.ChannelTypeGuildText || ch.Type == discordgo.ChannelTypeGuildForum) && isChallengeZoneName(ch.Name) {
+				if ch.Type == discordgo.ChannelTypeGuildForum {
+					h.ensureForumTags(s, ch.ID)
+				}
+				if h.cache != nil {
+					h.cache.SetChannel(ch.ID, ch.Name)
+				}
+				return ch.ID, false, nil
+			}
+		}
+	}
+
+	// 2. Also check active threads / Forum Posts inside the prompts forum named "Challenge Zone"
+	if activeThreads, tErr := s.GuildThreadsActive(guildID); tErr == nil && activeThreads != nil {
+		for _, th := range activeThreads.Threads {
+			if th == nil {
+				continue
+			}
+			if (promptsForumID == "" || th.ParentID == promptsForumID) && isChallengeZoneName(th.Name) {
+				return th.ID, false, nil
+			}
+		}
+	}
+
+	// 3. Auto-create "#challenge-zone" text channel (in the same category as january-challange if categorized)
+	createdCh, err := s.GuildChannelCreateComplex(guildID, discordgo.GuildChannelCreateData{
+		Name:     domain.DefaultChallengeSubmissionsChannelName,
+		Type:     discordgo.ChannelTypeGuildText,
+		ParentID: parentCategoryID,
+		Topic:    "📥 Challenge Zone — Submit your daily task starting your message with the Daily Code (e.g. JAN01). A discussion thread and Staff Review Card will be created automatically!",
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("creating '%s' submissions channel: %w", domain.DefaultChallengeSubmissionsChannelName, err)
+	}
+	if h.cache != nil {
+		h.cache.SetChannel(createdCh.ID, createdCh.Name)
+	}
 	return createdCh.ID, true, nil
+}
+
+func (h *ChallengeHandler) isThreadChannel(s *discordgo.Session, channelID string) bool {
+	if s == nil || channelID == "" {
+		return false
+	}
+	if s.State != nil {
+		if ch, err := s.State.Channel(channelID); err == nil && ch != nil {
+			return ch.IsThread()
+		}
+	}
+	if ch, err := s.Channel(channelID); err == nil && ch != nil {
+		return ch.IsThread()
+	}
+	return false
 }
 
 // ensureForumTags merges our status tags onto a Forum channel (preserving any existing tags)

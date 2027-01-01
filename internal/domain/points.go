@@ -296,7 +296,7 @@ func GetPointActivity(key string) (PointActivity, bool) {
 	if normalized == ActivityTaskingChallengeCompletion {
 		return PointActivity{
 			Key:           ActivityTaskingChallengeCompletion,
-			Label:         "Tasking Challenge — 30-Day Full Completion",
+			Label:         "Tasking Challenge — Full Challenge Completion",
 			Emoji:         "🏆",
 			DefaultPoints: 50,
 			MinPoints:     50,

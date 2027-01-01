@@ -432,14 +432,14 @@ func TestChallengeService_ScheduleWindowCatchupAndFullCompletion(t *testing.T) {
 		SubmissionsChannelID: "ch_subs",
 		CompletionRoleID:     "role_jan_champ",
 		CodePrefix:           "JAN",
-		TotalDays:            30,
+		TotalDays:            31,
 		ActorID:              "staff_1",
 	})
 	if err != nil {
 		t.Fatalf("SetupChallenge failed: %v", err)
 	}
-	if len(days) != 30 || days[0].Code != "JAN01" || days[29].Code != "JAN30" {
-		t.Fatalf("unexpected seeded days: count=%d first=%+v last=%+v", len(days), days[0], days[29])
+	if len(days) != 31 || days[0].Code != "JAN01" || days[30].Code != "JAN31" {
+		t.Fatalf("unexpected seeded days: count=%d first=%+v last=%+v", len(days), days[0], days[len(days)-1])
 	}
 	if lp, _ := svc.ResolveDayImage(ch, days[0]); !strings.HasSuffix(lp, "day01.png") {
 		t.Fatalf("expected auto-discovered day01.png, got %q", lp)
@@ -528,9 +528,9 @@ func TestChallengeService_ScheduleWindowCatchupAndFullCompletion(t *testing.T) {
 		t.Fatalf("expected ErrChallengeSubmissionAlreadyReviewed on duplicate approve, got %v", err)
 	}
 
-	// Complete remaining days 2..30 and verify 30/30 completion awards +50 bonus points!
+	// Complete remaining days 2..31 and verify 31/31 completion awards +50 bonus points!
 	var finalRes *domain.ChallengeReviewResult
-	for d := 2; d <= 30; d++ {
+	for d := 2; d <= 31; d++ {
 		if err := svc.MarkDayPosted(ctx, ch.ID, d, fmt.Sprintf("msg_day%d", d)); err != nil {
 			t.Fatalf("MarkDayPosted day %d failed: %v", d, err)
 		}
@@ -545,12 +545,12 @@ func TestChallengeService_ScheduleWindowCatchupAndFullCompletion(t *testing.T) {
 		}
 	}
 
-	if !finalRes.JustCompletedAll || finalRes.CompletedDays != 30 || finalRes.BonusPoints != 50 {
-		t.Fatalf("expected 30/30 full completion with +50 bonus, got %+v", finalRes)
+	if !finalRes.JustCompletedAll || finalRes.CompletedDays != 31 || finalRes.BonusPoints != 50 {
+		t.Fatalf("expected 31/31 full completion with +50 bonus, got %+v", finalRes)
 	}
-	// Total points awarded: 30 * 5 + 50 = 200
-	if got := pts.byUser["user_1"]; got != 200 {
-		t.Fatalf("expected 200 total points (150 daily + 50 completion bonus), got %d", got)
+	// Total points awarded: 31 * 5 + 50 = 205
+	if got := pts.byUser["user_1"]; got != 205 {
+		t.Fatalf("expected 205 total points (155 daily + 50 completion bonus), got %d", got)
 	}
 }
 

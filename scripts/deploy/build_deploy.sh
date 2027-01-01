@@ -103,7 +103,7 @@ if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/n
 fi
 
 # 2. Ensure required host directories exist prior to build/mount
-mkdir -p logs assets/panels config/filters backups
+mkdir -p logs assets/panels assets/challenges/january config/filters backups
 
 # Guard: Prevent accidental deployment of 'development' mode on EC2 production stack
 if [[ -f .env ]]; then

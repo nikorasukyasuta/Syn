@@ -479,6 +479,50 @@ func (s *ChallengeService) CountReadyPhotos(ch *domain.TaskingChallenge, days []
 	return ready
 }
 
+// SyncDiscoveredPhotos re-scans the challenge's server folder on disk so photos added later
+// in the month (e.g. starting with 2 of 30 photos and adding Days 3..30 later) have their
+// paths and parsed filename titles persisted automatically without re-running setup.
+func (s *ChallengeService) SyncDiscoveredPhotos(ctx context.Context, guildID string) (*domain.TaskingChallenge, []*domain.TaskingChallengeDay, int, error) {
+	ch, err := s.GetChallenge(ctx, guildID)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	days, err := s.repo.ListDays(ctx, ch.ID)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+
+	newlyLinked := 0
+	for _, d := range days {
+		discoveredPath, discoveredTitle := discoverLocalDayPhoto(ch.AssetsDir, d.DayNumber)
+		if discoveredPath == "" {
+			continue
+		}
+		defaultTitle := fmt.Sprintf("Day %d Task", d.DayNumber)
+		changed := false
+		if d.ImagePath != discoveredPath {
+			// Only auto-update ImagePath if previous ImagePath is blank or no longer exists on disk
+			if strings.TrimSpace(d.ImagePath) == "" {
+				d.ImagePath = discoveredPath
+				changed = true
+			} else if _, statErr := os.Stat(d.ImagePath); statErr != nil {
+				d.ImagePath = discoveredPath
+				changed = true
+			}
+		}
+		if discoveredTitle != "" && (strings.TrimSpace(d.Title) == "" || strings.EqualFold(strings.TrimSpace(d.Title), defaultTitle)) {
+			d.Title = discoveredTitle
+			changed = true
+		}
+		if changed {
+			if uErr := s.repo.UpsertDay(ctx, d); uErr == nil {
+				newlyLinked++
+			}
+		}
+	}
+	return ch, days, newlyLinked, nil
+}
+
 // MatchSubmission checks whether a message in channelID starts with a valid challenge day code.
 // Returns (nil, nil, nil) if the channel isn't the challenge submissions channel or doesn't start with a code.
 func (s *ChallengeService) MatchSubmission(

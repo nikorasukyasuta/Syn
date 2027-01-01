@@ -11,13 +11,13 @@ import (
 )
 
 // BuildChallengeGuideEmbed builds the pinned How-to-Participate & Points Guide that lives
-// at the top of the Daily Prompts channel.
-func BuildChallengeGuideEmbed(ch *domain.TaskingChallenge, pointsChannelRef string) *discordgo.MessageEmbed {
+// at the top of the Daily Prompts channel / Forum.
+func BuildChallengeGuideEmbed(ch *domain.TaskingChallenge, pointsChannelRef string, submissionsIsForum bool) *discordgo.MessageEmbed {
 	if ch == nil {
 		return &discordgo.MessageEmbed{Title: "⛓️ Tasking Challenge Guide", Color: 0x9B59B6}
 	}
 
-	roleRef := "**the Exclusive Completion Role**"
+	roleRef := fmt.Sprintf("**%s**", domain.DefaultChallengeCompletionRoleName)
 	if ch.CompletionRoleID != "" {
 		roleRef = fmt.Sprintf("<@&%s>", ch.CompletionRoleID)
 	}
@@ -55,19 +55,18 @@ func BuildChallengeGuideEmbed(ch *domain.TaskingChallenge, pointsChannelRef stri
 		scheduleLine = fmt.Sprintf("📅 A new task photo & daily code posts every day at **`%s` (%s)** in this channel.", ch.PostTime, ch.Timezone)
 	}
 
-	isForumMode := ch.PromptsChannelID != "" && ch.PromptsChannelID == ch.SubmissionsChannelID
 	sampleCode := domain.DefaultChallengeDayCode(ch.CodePrefix, 1)
 	howToSteps := fmt.Sprintf(
 		"**1.** Check the daily task photo posted here in <#%s> and note its **Daily Code** (e.g. `%s`).\n"+
 			"**2.** Complete the task safely and consensually within your personal limits.\n"+
-			"**3.** Post your submission in <#%s> **starting your message with the Daily Code** (example: `%s Here is my submission!` + any proof/photo).\n"+
+			"**3.** Post your submission in <#%s> (**Challenge Zone**) **starting your message with the Daily Code** (example: `%s Here is my submission!` + any proof/photo).\n"+
 			"**4.** The bot will immediately open a **Discussion Thread** on your post and place a **Staff Review Card** right underneath confirming your submission was received.\n"+
 			"**5.** Once a Staff member approves your submission, your points and day completion are credited automatically! *(There is no staff review time limit — even if reviewed later, your submission still counts.)*",
 		ch.PromptsChannelID, sampleCode, ch.SubmissionsChannelID, sampleCode,
 	)
-	if isForumMode {
+	if submissionsIsForum {
 		howToSteps = fmt.Sprintf(
-			"**1.** Check the daily task Forum Post here in <#%s> (tagged `⛓️ Daily Prompt`) and note its **Daily Code** (e.g. `%s`).\n"+
+			"**1.** Check the daily task post in <#%s> and note its **Daily Code** (e.g. `%s`).\n"+
 				"**2.** Complete the task safely and consensually within your personal limits.\n"+
 				"**3.** Create a **new Forum Post** in <#%s> **starting your post title or message with the Daily Code** (example: `%s My Day 1 Submission` + any proof/photo).\n"+
 				"**4.** Your Forum Post automatically becomes your **Discussion Thread**, and the bot will immediately reply inside it confirming your submission is queued for **Staff Review**.\n"+
@@ -118,7 +117,7 @@ func BuildChallengeGuideEmbed(ch *domain.TaskingChallenge, pointsChannelRef stri
 			},
 			{
 				Name: "🔍 Useful Commands",
-				Value: "• `/challenge progress` — View your 30-day completion grid, pending reviews, and points earned\n" +
+				Value: fmt.Sprintf("• `/challenge progress` — View your %d-day completion grid, pending reviews, and points earned\n", totalDays) +
 					"• `/challenge leaderboard` — See the top participants\n" +
 					"• `/points` — View your overall Kink Utopia Community Level & points balance",
 				Inline: false,
@@ -136,13 +135,14 @@ func BuildChallengeGuideEmbed(ch *domain.TaskingChallenge, pointsChannelRef stri
 	}
 }
 
-// BuildDailyPromptEmbed builds the daily task prompt embed posted in the Daily Prompts channel.
+// BuildDailyPromptEmbed builds the daily task prompt embed posted in the Daily Prompts channel / Forum.
 func BuildDailyPromptEmbed(
 	ch *domain.TaskingChallenge,
 	day *domain.TaskingChallengeDay,
 	attachmentFilename string,
 	imageURL string,
 	postedAt time.Time,
+	submissionsIsForum bool,
 ) *discordgo.MessageEmbed {
 	title := fmt.Sprintf("⛓️ %s — Day %d of %d", ch.Title, day.DayNumber, ch.TotalDays)
 	if strings.TrimSpace(day.Title) != "" && !strings.EqualFold(strings.TrimSpace(day.Title), fmt.Sprintf("Day %d Task", day.DayNumber)) {
@@ -154,7 +154,7 @@ func BuildDailyPromptEmbed(
 		desc.WriteString(strings.TrimSpace(day.Description))
 		desc.WriteString("\n\n")
 	}
-	if ch.PromptsChannelID != "" && ch.PromptsChannelID == ch.SubmissionsChannelID {
+	if submissionsIsForum {
 		desc.WriteString(fmt.Sprintf(
 			"🔑 **Daily Submission Code:** `%s`\n"+
 				"📥 **Submit In:** Create a new **Forum Post** in <#%s>\n"+
@@ -164,7 +164,7 @@ func BuildDailyPromptEmbed(
 	} else {
 		desc.WriteString(fmt.Sprintf(
 			"🔑 **Daily Submission Code:** `%s`\n"+
-				"📥 **Submit In:** <#%s>\n"+
+				"📥 **Submit In:** <#%s> (**Challenge Zone**)\n"+
 				"📝 **How to Submit:** Start your message with **`%s`** (e.g. `%s Completed!` + photo/details).",
 			day.Code, ch.SubmissionsChannelID, day.Code, day.Code,
 		))
@@ -305,7 +305,7 @@ func BuildSubmissionReviewedEmbed(res *domain.ChallengeReviewResult) *discordgo.
 	if sub.Status == domain.ChallengeSubmissionApproved {
 		extra := ""
 		if res.JustCompletedAll {
-			roleMention := "the Completion Role"
+			roleMention := fmt.Sprintf("**%s**", domain.DefaultChallengeCompletionRoleName)
 			if ch.CompletionRoleID != "" {
 				roleMention = fmt.Sprintf("<@&%s>", ch.CompletionRoleID)
 			}

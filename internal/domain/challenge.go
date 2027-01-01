@@ -21,10 +21,12 @@ const (
 	ChallengeSubmissionApproved = "approved"
 	ChallengeSubmissionDenied   = "denied"
 
-	DefaultChallengeTitle               = "January Tasking Challenge"
-	DefaultChallengeSlug                = "january"
-	DefaultChallengeCodePrefix          = "JAN"
-	DefaultChallengeTotalDays           = 30
+	DefaultChallengeTitle                  = "January Tasking Challenge"
+	DefaultChallengeSlug                   = "january"
+	DefaultChallengeCodePrefix             = "JAN"
+	DefaultChallengeCompletionRoleName     = "Utopia Ascendant"
+	DefaultChallengeSubmissionsChannelName = "challenge-zone"
+	DefaultChallengeTotalDays              = 31
 	DefaultChallengeWindowDays          = 2
 	DefaultChallengeDailyPoints         = 5
 	DefaultChallengeCompletionBonus     = 50
@@ -38,6 +40,7 @@ var (
 	ErrChallengeDayNotFound               = errors.New("challenge day not found")
 	ErrChallengeDayAlreadyPosted          = errors.New("challenge day has already been posted")
 	ErrChallengeDayNotPosted              = errors.New("this challenge day has not been unlocked yet")
+	ErrChallengeDayPhotoMissing           = errors.New("photo for this challenge day has not been added yet")
 	ErrChallengeSubmissionWindowClosed    = errors.New("the submission window for this day has closed")
 	ErrChallengeAlreadySubmitted          = errors.New("you already have a pending or approved submission for this day")
 	ErrChallengeSubmissionNotFound        = errors.New("challenge submission not found")
@@ -46,7 +49,7 @@ var (
 	ErrChallengeNotStaff                  = errors.New("only server staff can perform this action")
 )
 
-// TaskingChallenge represents a multi-day community tasking challenge (e.g. 30-day January Tasking Challenge).
+// TaskingChallenge represents a multi-day community tasking challenge (e.g. 31-day January Tasking Challenge).
 type TaskingChallenge struct {
 	ID                    string
 	GuildID               string
@@ -197,7 +200,7 @@ func NormalizeChallengeSlug(raw string) string {
 	return s
 }
 
-// DefaultChallengeDayCode returns the default simple uppercase submission code for a day (e.g. JAN01 .. JAN30).
+// DefaultChallengeDayCode returns the default simple uppercase submission code for a day (e.g. JAN01 .. JAN31).
 func DefaultChallengeDayCode(prefix string, dayNum int) string {
 	p := strings.ToUpper(strings.TrimSpace(prefix))
 	if p == "" {

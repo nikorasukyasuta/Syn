@@ -39,6 +39,7 @@ type ChallengeHandler struct {
 	forumChannelCache map[string]bool
 	forumTags         map[string]map[string]string
 	forumThreads      map[string]forumThreadInfo
+	missingPhotoLogAt map[string]time.Time
 }
 
 // NewChallengeHandler constructs a new ChallengeHandler.
@@ -59,6 +60,7 @@ func NewChallengeHandler(
 		forumChannelCache: make(map[string]bool),
 		forumTags:         make(map[string]map[string]string),
 		forumThreads:      make(map[string]forumThreadInfo),
+		missingPhotoLogAt: make(map[string]time.Time),
 	}
 }
 
@@ -85,7 +87,7 @@ func (h *ChallengeHandler) StartScheduler(ctx context.Context, s *discordgo.Sess
 	}
 
 	// Run an immediate check on startup in case the bot restarted right around post time
-	h.checkAndPostDueDay(ctx, s, guildID)
+	h.CheckDueDayOnce(ctx, s, guildID)
 
 	ticker := time.NewTicker(30 * time.Second)
 	go func() {
@@ -95,13 +97,14 @@ func (h *ChallengeHandler) StartScheduler(ctx context.Context, s *discordgo.Sess
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				h.checkAndPostDueDay(ctx, s, guildID)
+				h.CheckDueDayOnce(ctx, s, guildID)
 			}
 		}
 	}()
 }
 
-func (h *ChallengeHandler) checkAndPostDueDay(parentCtx context.Context, s *discordgo.Session, guildID string) {
+// CheckDueDayOnce evaluates whether the next unposted day is due and posts it if its photo is ready.
+func (h *ChallengeHandler) CheckDueDayOnce(parentCtx context.Context, s *discordgo.Session, guildID string) {
 	ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
 	defer cancel()
 
@@ -113,6 +116,33 @@ func (h *ChallengeHandler) checkAndPostDueDay(parentCtx context.Context, s *disc
 	if ch == nil || day == nil {
 		return
 	}
+
+	// Allow running the challenge when only a subset of the 30 photos exist so far
+	// (e.g. starting with Days 1 & 2 and adding Days 3..30 later). If the due day's photo
+	// has not been added yet, wait gracefully instead of posting a blank photo-less prompt;
+	// as soon as the photo is added to the server folder or via /challenge-staff set-day,
+	// the next 30s scheduler check will post it automatically.
+	localPath, imageURL := h.svc.ResolveDayImage(ch, day)
+	if localPath == "" && imageURL == "" {
+		logKey := fmt.Sprintf("%s:%d", ch.ID, day.DayNumber)
+		h.forumMu.Lock()
+		lastLogged := h.missingPhotoLogAt[logKey]
+		shouldLog := time.Since(lastLogged) >= time.Hour
+		if shouldLog {
+			h.missingPhotoLogAt[logKey] = time.Now()
+		}
+		h.forumMu.Unlock()
+		if shouldLog {
+			h.logger.Warn("due challenge day is waiting for its photo to be added; will auto-post as soon as photo is present",
+				"guild_id", guildID,
+				"challenge_id", ch.ID,
+				"day", day.DayNumber,
+				"assets_dir", ch.AssetsDir,
+			)
+		}
+		return
+	}
+
 	if _, err := h.PostDayPrompt(ctx, s, ch, day); err != nil && !errors.Is(err, domain.ErrChallengeDayAlreadyPosted) {
 		h.logger.Error("failed posting scheduled challenge day prompt",
 			"guild_id", guildID,
@@ -155,6 +185,7 @@ func (h *ChallengeHandler) PostDayPrompt(
 	dayCopy.Title = h.svc.ResolveDayTitle(ch, day)
 	day = &dayCopy
 
+	submissionsIsForum := h.isForumChannel(s, ch.SubmissionsChannelID)
 	var msgSend *discordgo.MessageSend
 	if localPath != "" {
 		rawBytes, readErr := os.ReadFile(localPath)
@@ -163,7 +194,7 @@ func (h *ChallengeHandler) PostDayPrompt(
 				"path", localPath, "day", day.DayNumber, "error", readErr)
 		} else {
 			filename := filepath.Base(localPath)
-			embed := BuildDailyPromptEmbed(ch, day, filename, "", now)
+			embed := BuildDailyPromptEmbed(ch, day, filename, "", now, submissionsIsForum)
 			msgSend = &discordgo.MessageSend{
 				Content: fmt.Sprintf("🔔 **%s — Day %d** is now live! Daily Code: **`%s`**", ch.Title, day.DayNumber, day.Code),
 				Embeds:  []*discordgo.MessageEmbed{embed},
@@ -178,7 +209,7 @@ func (h *ChallengeHandler) PostDayPrompt(
 	}
 
 	if msgSend == nil {
-		embed := BuildDailyPromptEmbed(ch, day, "", imageURL, now)
+		embed := BuildDailyPromptEmbed(ch, day, "", imageURL, now, submissionsIsForum)
 		msgSend = &discordgo.MessageSend{
 			Content: fmt.Sprintf("🔔 **%s — Day %d** is now live! Daily Code: **`%s`**", ch.Title, day.DayNumber, day.Code),
 			Embeds:  []*discordgo.MessageEmbed{embed},
@@ -251,7 +282,8 @@ func (h *ChallengeHandler) PostOrUpdateGuide(ctx context.Context, s *discordgo.S
 		}
 	}
 
-	embed := BuildChallengeGuideEmbed(ch, pointsRef)
+	submissionsIsForum := h.isForumChannel(s, ch.SubmissionsChannelID)
+	embed := BuildChallengeGuideEmbed(ch, pointsRef, submissionsIsForum)
 
 	if h.isForumChannel(s, ch.PromptsChannelID) {
 		// In a Discord Forum channel, the guide is a pinned Forum Post (whose starter message ID == thread ID).
@@ -429,12 +461,17 @@ func (h *ChallengeHandler) HandleMessageCreate(s *discordgo.Session, m *discordg
 		return
 	}
 
-	// 1. Resolve discussion thread: in a Forum channel the Forum Post itself IS the discussion thread;
-	//    in a standard Text channel create a public thread attached to the submission message.
+	// 1. Resolve discussion thread:
+	//    - In a Forum channel, the Forum Post itself IS the discussion thread.
+	//    - If SubmissionsChannelID is already a Thread/Forum Post (e.g. "Challenge Zone" thread), Discord
+	//      forbids sub-threads so the thread itself serves as the discussion channel.
+	//    - In a standard Text channel (e.g. "#challenge-zone"), create a public discussion thread on the message.
 	threadID := ""
 	if inForumPost {
 		threadID = m.ChannelID
 		h.applyForumThreadTag(s, ch.SubmissionsChannelID, threadID, ForumTagPendingReview)
+	} else if h.isThreadChannel(s, m.ChannelID) {
+		threadID = m.ChannelID
 	} else {
 		threadName := fmt.Sprintf("Day %02d (%s) • %s", day.DayNumber, day.Code, m.Author.Username)
 		if runes := []rune(threadName); len(runes) > 95 {
